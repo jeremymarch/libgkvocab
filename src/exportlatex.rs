@@ -249,7 +249,6 @@ impl ExportDocument for ExportLatex {
 \usepackage{booktabs}
 \usepackage{ragged2e}
 \usepackage{setspace}
-\usepackage{navigator}
 
 \newcommand{\GlossLineSpacing}{1.5}
 
