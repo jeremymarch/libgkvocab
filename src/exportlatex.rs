@@ -221,7 +221,7 @@ impl ExportDocument for ExportLatex {
 
     fn page_gloss_start(&self) -> String {
         String::from(
-            "\\begin{table}[b!]\\leftskip -0.84cm\n\\begin{tabular}{ m{0.2cm} L{3.25in} D{3.1in} }\n",
+            "\\begin{table}[b!]\\leftskip -0.84cm\\small\n\\begin{tabular}{ m{0.2cm} L{3.25in} D{3.1in} }\n",
         )
     }
 
@@ -242,7 +242,7 @@ impl ExportDocument for ExportLatex {
     fn document_start(&self, title: &str, start_page: usize) -> String {
         let start = r###"\documentclass[twoside,openright,12pt,letterpaper]{book}
 %\usepackage[margin=1.0in]{geometry}
-\usepackage[twoside, margin=1.0in]{geometry} %bindingoffset=0.5in,
+\usepackage[twoside, hmargin=1.0in, vmargin=0.5in, headsep=8pt, footskip=14pt]{geometry} %bindingoffset=0.5in,
 \usepackage[utf8]{inputenc}
 \usepackage{fontspec}
 \usepackage{array}
@@ -256,7 +256,7 @@ impl ExportDocument for ExportLatex {
 \setmainfont[Scale=MatchUppercase,Ligatures=TeX, BoldFont={*BOLD}, ItalicFont={IFAOGrec.ttf}, ItalicFeatures={FakeSlant=0.2}]{IFAOGrec.ttf}
 %\setmainlanguage[variant=polytonic]{greek}
 \tolerance=10000 % https://www.texfaq.org/FAQ-overfull
-\setlength{\extrarowheight}{8pt}
+\setlength{\extrarowheight}{0pt}
 \newcolumntype{L}{>{\setlength{\RaggedRight\parindent}{-2em}\leftskip 2em}p}
 \newcolumntype{D}{>{\setlength{\RaggedRight}}p}
 
@@ -328,7 +328,7 @@ impl ExportDocument for ExportLatex {
 \noindent
 \hspace*{\fill}
 \end{spacing}
-\begin{table}[b!]\leftskip -0.84cm
+\begin{table}[b!]\leftskip -0.84cm\small
 \begin{tabular}{ m{0.2cm} L{3.25in} D{3.1in} }
 \end{tabular}
 \end{table}
