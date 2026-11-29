@@ -680,18 +680,25 @@ impl Sequence {
     }
 
     pub fn get_glosses(&self, key: &str, num: usize) -> (Vec<Gloss>, Option<Uuid>) {
-        let mut map: BTreeMap<String, &Gloss> = BTreeMap::default();
+        // key on the uuid too, so glosses with the same sort key (e.g. two πλήν) don't overwrite each other
+        let mut map: BTreeMap<(String, Uuid), &Gloss> = BTreeMap::default();
 
         for g in &self.glosses {
             for gg in &g.gloss {
                 if gg.status > 0 {
-                    map.insert(gg.sort_key.to_lowercase(), gg);
+                    map.insert((gg.sort_key.to_lowercase(), gg.uuid), gg);
                 }
             }
         }
 
+        // the nil uuid sorts before every entry whose sort key equals the search key
+        let search = (key.to_string(), Uuid::nil());
+
         let mut res_before: Vec<Gloss> = map
-            .range::<str, (Bound<&str>, Bound<&str>)>((Unbounded, Excluded(key)))
+            .range::<(String, Uuid), (Bound<&(String, Uuid)>, Bound<&(String, Uuid)>)>((
+                Unbounded,
+                Excluded(&search),
+            ))
             // Reverse the iterator to start from the items closest to the search key
             .rev()
             .take(if num > 0 { num - 1 } else { 0 })
@@ -699,7 +706,10 @@ impl Sequence {
             .collect();
 
         let mut res_equal_and_after: Vec<Gloss> = map
-            .range::<str, (Bound<&str>, Bound<&str>)>((Included(key), Unbounded))
+            .range::<(String, Uuid), (Bound<&(String, Uuid)>, Bound<&(String, Uuid)>)>((
+                Included(&search),
+                Unbounded,
+            ))
             .take(num)
             .map(|(_key, value)| (*value).clone())
             .collect();
@@ -2274,9 +2284,25 @@ mod tests {
     fn get_glosses() {
         let seq = Sequence::from_xml("../gkvocab_data/testsequence.xml");
         assert!(seq.is_ok());
-        let r = seq.unwrap().get_glosses("βε", 3);
+        let mut seq = seq.unwrap();
+        let r = seq.get_glosses("βε", 3);
         assert!(!r.0.is_empty());
         println!("res {:?}", r);
+
+        // glosses sharing a sort key must all be returned
+        let edit = update::GlossEdit {
+            lemma: "πλήν",
+            sort_key: "πλην",
+            pos: "prep",
+            def: "except",
+            note: "",
+        };
+        let a = seq.add_gloss(&edit, "2026-11-29 00:00:00", "tester").unwrap();
+        let b = seq.add_gloss(&edit, "2026-11-29 00:00:00", "tester").unwrap();
+        let (res, selected) = seq.get_glosses("πλην", 50);
+        let ids: Vec<Uuid> = res.iter().map(|g| g.uuid).collect();
+        assert!(ids.contains(&a) && ids.contains(&b));
+        assert!(selected == Some(a) || selected == Some(b));
     }
 
     //this test requires local files and writes an FODT document of the HQ glosses
