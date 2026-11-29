@@ -47,6 +47,20 @@ use zip::write::SimpleFileOptions;
 use std::borrow::Cow;
 use std::fmt;
 use std::fs;
+
+//a plain file name which is safe to join onto a directory: no path separators and not . or ..
+pub fn is_safe_file_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+}
+
+//write to a temp file then rename, so a crash never leaves a half written file
+fn write_file_atomic(path: &str, contents: &str) -> Result<(), GlosserError> {
+    let tmp_path = format!("{}.tmp", path);
+    fs::write(&tmp_path, contents)
+        .map_err(|e| GlosserError::Other(format!("error writing {}: {}", tmp_path, e)))?;
+    fs::rename(&tmp_path, path)
+        .map_err(|e| GlosserError::Other(format!("error renaming {} to {}: {}", tmp_path, path, e)))
+}
 use std::ops::Bound;
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::sync::LazyLock;
@@ -253,6 +267,20 @@ impl Sequence {
                 String::from("")
             };
 
+            let names = seq
+                .sequence_description
+                .gloss_names
+                .iter()
+                .chain(seq.sequence_description.texts.iter().map(|t| &t.text));
+            for name in names {
+                if !is_safe_file_name(name) {
+                    return Err(GlosserError::InvalidInput(format!(
+                        "invalid file name: {}",
+                        name
+                    )));
+                }
+            }
+
             for g in &seq.sequence_description.gloss_names {
                 let gloss_path = format!("{}/{}", seq_dir, g);
                 if let Ok(contents) = fs::read_to_string(&gloss_path)
@@ -294,28 +322,39 @@ impl Sequence {
         }
     }
 
-    pub fn to_xml(&self, output_path: &str, seq_name: &str) -> Result<(), quick_xml::Error> {
-        let sx = self.sequence_description.to_xml()?;
-        let _ = fs::write(format!("{}/{}", output_path, seq_name), &sx);
-        for (i, g) in self.glosses.iter().enumerate() {
-            let gx = g.to_xml()?;
-            let _ = fs::write(
-                format!(
-                    "{}/{}",
-                    output_path, self.sequence_description.gloss_names[i]
-                ),
-                &gx,
-            );
+    pub fn to_xml(&self, output_path: &str, seq_name: &str) -> Result<(), GlosserError> {
+        let desc = &self.sequence_description;
+        if desc.gloss_names.len() != self.glosses.len() || desc.texts.len() != self.texts.len() {
+            return Err(GlosserError::InvalidInput(String::from(
+                "sequence description does not match its glosses or texts",
+            )));
         }
-        for (i, t) in self.texts.iter().enumerate() {
-            let tx = t.to_xml()?;
-            let _ = fs::write(
-                format!(
-                    "{}/{}",
-                    output_path, self.sequence_description.texts[i].text
-                ),
-                &tx,
-            );
+        let names = std::iter::once(seq_name)
+            .chain(desc.gloss_names.iter().map(String::as_str))
+            .chain(desc.texts.iter().map(|t| t.text.as_str()));
+        for name in names {
+            if !is_safe_file_name(name) {
+                return Err(GlosserError::InvalidInput(format!(
+                    "invalid file name: {}",
+                    name
+                )));
+            }
+        }
+
+        //serialize everything before writing, so an xml error doesn't leave some files written
+        let xml_err = |e: quick_xml::Error| GlosserError::Other(format!("xml error: {}", e));
+        let mut files = vec![];
+        for (g, name) in self.glosses.iter().zip(&desc.gloss_names) {
+            files.push((name.as_str(), g.to_xml().map_err(xml_err)?));
+        }
+        for (t, t_desc) in self.texts.iter().zip(&desc.texts) {
+            files.push((t_desc.text.as_str(), t.to_xml().map_err(xml_err)?));
+        }
+        //sequence file last, so it's only updated once its glosses and texts are written
+        files.push((seq_name, desc.to_xml().map_err(xml_err)?));
+
+        for (name, xml) in files {
+            write_file_atomic(&format!("{}/{}", output_path, name), &xml)?;
         }
         Ok(())
     }
@@ -2801,5 +2840,60 @@ mod tests {
             sequence.add_gloss(&edit, "", ""),
             Err(GlosserError::AddGlossNoGlossFile)
         );
+    }
+
+    #[test]
+    fn citest_test_is_safe_file_name() {
+        assert!(is_safe_file_name("testsequence.xml"));
+        assert!(is_safe_file_name("..hidden.xml"));
+        assert!(!is_safe_file_name(""));
+        assert!(!is_safe_file_name("."));
+        assert!(!is_safe_file_name(".."));
+        assert!(!is_safe_file_name("../testsequence.xml"));
+        assert!(!is_safe_file_name("dir/testsequence.xml"));
+        assert!(!is_safe_file_name("/etc/passwd"));
+        assert!(!is_safe_file_name("..\\testsequence.xml"));
+    }
+
+    #[test]
+    fn save_xml_roundtrip_and_reject_unsafe_names() {
+        let seq = Sequence::from_xml("../gkvocab_data/testsequence.xml").unwrap();
+
+        let dir = std::env::temp_dir().join(format!("gkvocab_test_{}", Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let dir_str = dir.to_str().unwrap();
+
+        seq.to_xml(dir_str, "testsequence.xml").unwrap();
+        let reloaded = Sequence::from_xml(&format!("{}/testsequence.xml", dir_str)).unwrap();
+        assert_eq!(seq, reloaded);
+        // the temp files were all renamed into place
+        assert!(
+            fs::read_dir(&dir)
+                .unwrap()
+                .all(|f| !f.unwrap().file_name().to_string_lossy().ends_with(".tmp"))
+        );
+
+        // an unsafe name anywhere in the sequence is rejected before anything is written
+        let empty_dir = dir.join("empty");
+        fs::create_dir(&empty_dir).unwrap();
+        let empty_dir_str = empty_dir.to_str().unwrap();
+        assert!(seq.to_xml(empty_dir_str, "../escape.xml").is_err());
+        let mut bad_seq = seq.clone();
+        bad_seq.sequence_description.texts[0].text = String::from("../escape.xml");
+        assert!(bad_seq.to_xml(empty_dir_str, "testsequence.xml").is_err());
+        assert_eq!(fs::read_dir(&empty_dir).unwrap().count(), 0);
+
+        // and refused when reading
+        fs::write(
+            format!("{}/bad.xml", dir_str),
+            bad_seq.sequence_description.to_xml().unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            Sequence::from_xml(&format!("{}/bad.xml", dir_str)),
+            Err(GlosserError::InvalidInput(_))
+        ));
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
