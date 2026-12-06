@@ -208,10 +208,16 @@ impl fmt::Display for GlosserError {
                 write!(f, "The word has an apparatus criticus entry")
             }
             GlosserError::WordIsTextBoundary => {
-                write!(f, "The word marks the start or end of a text in the sequence")
+                write!(
+                    f,
+                    "The word marks the start or end of a text in the sequence"
+                )
             }
             GlosserError::WordGlossedNonWordType => {
-                write!(f, "The word is glossed: remove the gloss before changing its type")
+                write!(
+                    f,
+                    "The word is glossed: remove the gloss before changing its type"
+                )
             }
             GlosserError::WordLastOnPage => {
                 write!(f, "Cannot delete the only word on a page")
@@ -1136,7 +1142,7 @@ fn paragraph_continues(rest: &[GlossOccurrance]) -> bool {
     rest.iter()
         .map(|g| g.word.word_type)
         .find(|t| !matches!(t, WordType::InvalidType | WordType::Section))
-        .is_some_and(|t| matches!(t, WordType::Word | WordType::Punctuation))
+        .is_some_and(|t| t.is_word_or_punctuation())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1732,7 +1738,11 @@ mod tests {
         //     r[10].gloss_uuid,
         //     Some(Uuid::parse_str("d8a70e71-f04b-430e-98da-359a98b12931").unwrap())
         // );
-        assert_eq!(r[16].word_type, WordType::Punctuation);
+        // imported punctuation is typed by its spacing
+        assert_eq!(r[16].word, ",");
+        assert_eq!(r[16].word_type, WordType::PunctuationSpaceRight);
+        let lt = r.iter().find(|w| w.word == "<").unwrap();
+        assert_eq!(lt.word_type, WordType::PunctuationSpaceLeft);
         assert_eq!(r[20].word_type, WordType::PageBreak);
         assert_eq!(r[21].word_type, WordType::VerseLine);
         assert_eq!(r[21].word, "10");
@@ -2282,6 +2292,126 @@ mod tests {
     //these tests read or write local files
 
     #[test]
+    fn citest_import_punctuation_types() {
+        let render = |xml: &str| {
+            let words = import::import_text(xml).unwrap().words;
+            let mut prev_space_right = false;
+            let mut res = String::new();
+            for w in &words {
+                if w.word_type == WordType::VerseLine {
+                    res.push_str(" / ");
+                    prev_space_right = false;
+                } else if w.word_type.is_word_or_punctuation() {
+                    res.push_str(texts::space_before(w, &mut prev_space_right));
+                    res.push_str(&w.word);
+                }
+            }
+            (res, words)
+        };
+        let tei = |body: &str| format!(r#"<TEI.2><text lang="greek">{}</text></TEI.2>"#, body);
+
+        // the source spacing decides ambiguous marks; commas, brackets, and dashes are fixed
+        let (res, words) = render(&tei(
+            r#"<p>λέγει· "Ξεῖνε, (τοσαύ-την) ἦ ὅμως †τρία† μὲν" καὶ δ’ αὐτῷ — ἔφη...</p>"#,
+        ));
+        assert_eq!(
+            res,
+            r#"λέγει· "Ξεῖνε, (τοσαύ-την) ἦ ὅμως †τρία† μὲν" καὶ δ’ αὐτῷ—ἔφη..."#
+        );
+        let type_of = |s: &str| words.iter().find(|w| w.word == s).unwrap().word_type;
+        assert_eq!(type_of("-"), WordType::PunctuationNoSpace);
+        assert_eq!(type_of("—"), WordType::PunctuationNoSpace);
+        assert_eq!(type_of("’"), WordType::PunctuationSpaceRight);
+        assert!(words.iter().all(|w| w.word_type != WordType::Punctuation));
+
+        // spaces on both sides decide nothing, so the words around the mark do:
+        // quotation marks pair up, and a breathing split off a capital joins it
+        let (res, _) = render(&tei(
+            r#"<p>οἱ ποιηταὶ " βαρβάρων ἄρχειν εἰκός " , ὡς τῇ " Ἡρῃ ἔδεε .</p>"#,
+        ));
+        assert_eq!(
+            res,
+            r#"οἱ ποιηταὶ "βαρβάρων ἄρχειν εἰκός", ὡς τῇ "Ἡρῃ ἔδεε."#
+        );
+
+        // a hyphen ending a verse line joins the first part of the word; one before a
+        // word with a breathing (the start of a new word) is a dash
+        let (res, _) = render(&tei(
+            r#"<l n="1">εἰ τόδ' αὐ -</l><l n="2">τῷ φίλον - ἔδοξε</l>"#,
+        ));
+        assert_eq!(res, " / εἰ τόδ' αὐ- / τῷ φίλον - ἔδοξε");
+    }
+
+    #[test]
+    fn citest_punctuation_spacing() {
+        use texts::{punctuation_type, space_before};
+        let word = |t: WordType, s: &str| Word {
+            uuid: Uuid::new_v4(),
+            gloss_uuid: None,
+            word_type: t,
+            word: s.to_string(),
+        };
+        let render = |words: &[Word]| {
+            let mut prev_space_right = false;
+            words
+                .iter()
+                .map(|w| format!("{}{}", space_before(w, &mut prev_space_right), w.word))
+                .collect::<String>()
+        };
+        use WordType as T;
+        let words = [
+            word(T::Word, "λέγει"),
+            word(T::PunctuationSpaceRight, "·"),
+            word(T::PunctuationSpaceLeft, "\""),
+            word(T::Word, "Ὦ"),
+            word(T::Word, "βασιλεῦ"),
+            word(T::PunctuationSpaceRight, "\""),
+            word(T::PunctuationSpaceLeft, "("),
+            word(T::Word, "τοσαύ"),
+            word(T::PunctuationNoSpace, "-"),
+            word(T::Word, "την"),
+            word(T::PunctuationSpaceRight, ")"),
+            word(T::PunctuationNoSpace, "—"),
+            word(T::Word, "καὶ"),
+        ];
+        assert_eq!(render(&words), "λέγει· \"Ὦ βασιλεῦ\" (τοσαύ-την)—καὶ");
+
+        // the older Punctuation type is spaced by its text
+        let legacy = [
+            word(T::Word, "ἔφη"),
+            word(T::Punctuation, ","),
+            word(T::Punctuation, "["),
+            word(T::Word, "καὶ"),
+            word(T::Punctuation, "]"),
+            word(T::Punctuation, ".’"),
+            word(T::Punctuation, "—"),
+            word(T::Word, "ἢ"),
+            word(T::Punctuation, "..."),
+            word(T::Word, "οὐ"),
+        ];
+        assert_eq!(render(&legacy), "ἔφη, [καὶ].’—ἢ ... οὐ");
+
+        assert_eq!(punctuation_type(","), T::PunctuationSpaceRight);
+        assert_eq!(punctuation_type("\u{0387}\""), T::PunctuationSpaceRight);
+        assert_eq!(punctuation_type(".»"), T::PunctuationSpaceRight);
+        assert_eq!(punctuation_type("<"), T::PunctuationSpaceLeft);
+        assert_eq!(punctuation_type("—"), T::PunctuationNoSpace);
+        assert_eq!(punctuation_type("..."), T::PunctuationSpaceBoth);
+
+        // the new types round trip through their xml names
+        for t in [
+            T::PunctuationSpaceLeft,
+            T::PunctuationSpaceRight,
+            T::PunctuationSpaceBoth,
+            T::PunctuationNoSpace,
+        ] {
+            assert_eq!(t.to_string().parse::<WordType>(), Ok(t));
+            assert!(t.is_punctuation() && t.is_word_or_punctuation());
+        }
+        assert!(!T::Section.is_word_or_punctuation());
+    }
+
+    #[test]
     fn test_width() {
         //let s = "νόμοι κελεύουσι τοὺς τὰ τοιαῦτα πράττοντας, οὐκ εἰσαρπασθεὶς ἐκ τῆς ὁδοῦ, οὐδ’ ἐπὶ τὴν ἑστίαν";
         //let s = "πλήττω, -πλήξω, -ἐπλήξα, πέπληγα, πέπληγμαι,";
@@ -2378,8 +2508,12 @@ mod tests {
             def: "except",
             note: "",
         };
-        let a = seq.add_gloss(&edit, "2026-11-29 00:00:00", "tester").unwrap();
-        let b = seq.add_gloss(&edit, "2026-11-29 00:00:00", "tester").unwrap();
+        let a = seq
+            .add_gloss(&edit, "2026-11-29 00:00:00", "tester")
+            .unwrap();
+        let b = seq
+            .add_gloss(&edit, "2026-11-29 00:00:00", "tester")
+            .unwrap();
         let (res, selected) = seq.get_glosses("πλην", 50);
         let ids: Vec<Uuid> = res.iter().map(|g| g.uuid).collect();
         assert!(ids.contains(&a) && ids.contains(&b));
@@ -2409,7 +2543,10 @@ mod tests {
             "&lt;i onclick=x&gt;a&lt;/i&gt;&lt;img src=x&gt;"
         );
         assert_eq!(escape_html_allow_basic("<i>open"), "&lt;i&gt;open");
-        assert_eq!(escape_html_allow_basic("<i><b>x</i></b>"), "&lt;i&gt;&lt;b&gt;x&lt;/i&gt;&lt;/b&gt;");
+        assert_eq!(
+            escape_html_allow_basic("<i><b>x</i></b>"),
+            "&lt;i&gt;&lt;b&gt;x&lt;/i&gt;&lt;/b&gt;"
+        );
         assert_eq!(escape_html_allow_basic("</i>"), "&lt;/i&gt;");
 
         // the existing glosses keep their italics
@@ -2448,16 +2585,23 @@ mod tests {
         let next_page = seq.get_page_for_word(next_page_first);
 
         // insert after the target: same page, later pages don't move
-        let new_id = seq.insert_word(target, true, " τεστ ", WordType::Word).unwrap();
+        let new_id = seq
+            .insert_word(target, true, " τεστ ", WordType::Word)
+            .unwrap();
         assert_eq!(seq.texts[t].words[2].uuid, new_id);
         assert_eq!(seq.texts[t].words[2].word, "τεστ");
         assert_eq!(seq.get_page_for_word(new_id), target_page);
         assert_eq!(seq.get_page_for_word(next_page_first), next_page);
         assert_eq!(pages_of(&seq, t)[0], pages[0] + 1);
-        assert!(seq.verify(&seq.make_arrowed_words_hash(), &seq.make_glosses_hash()).is_ok());
+        assert!(
+            seq.verify(&seq.make_arrowed_words_hash(), &seq.make_glosses_hash())
+                .is_ok()
+        );
 
         // insert before the first word of the next page stays on the next page
-        let before = seq.insert_word(next_page_first, false, ",", WordType::Punctuation).unwrap();
+        let before = seq
+            .insert_word(next_page_first, false, ",", WordType::Punctuation)
+            .unwrap();
         assert_eq!(seq.get_page_for_word(before), next_page);
         assert_eq!(pages_of(&seq, t)[0], pages[0] + 1);
         seq.delete_word(before).unwrap();
@@ -2468,7 +2612,10 @@ mod tests {
             seq.update_word(new_id, "  ", WordType::Word),
             Err(GlosserError::WordEmpty)
         ));
-        assert!(seq.update_word(new_id, "", WordType::ParaWithIndent).is_ok());
+        assert!(
+            seq.update_word(new_id, "", WordType::ParaWithIndent)
+                .is_ok()
+        );
         assert!(matches!(
             seq.update_word(new_id, "x", WordType::PageBreak),
             Err(GlosserError::WordTypeNotAllowed)
@@ -2478,7 +2625,10 @@ mod tests {
         seq.delete_word(new_id).unwrap();
         assert_eq!(seq.texts[t], orig.texts[t]);
         assert_eq!(pages_of(&seq, t), pages);
-        assert!(matches!(seq.delete_word(new_id), Err(GlosserError::WordNotFound)));
+        assert!(matches!(
+            seq.delete_word(new_id),
+            Err(GlosserError::WordNotFound)
+        ));
 
         // a glossed word can't become a non-word type, and an arrowed word can't be deleted
         let arrowed = seq.sequence_description.arrowed_words[0].word_uuid;
@@ -2486,7 +2636,10 @@ mod tests {
             seq.update_word(arrowed, ",", WordType::Punctuation),
             Err(GlosserError::WordGlossedNonWordType)
         ));
-        assert!(matches!(seq.delete_word(arrowed), Err(GlosserError::WordIsArrowed)));
+        assert!(matches!(
+            seq.delete_word(arrowed),
+            Err(GlosserError::WordIsArrowed)
+        ));
     }
 
     //this test requires local files and writes an FODT document of the HQ glosses
@@ -3078,9 +3231,11 @@ mod tests {
         assert_eq!(seq, reloaded);
         // the temp files were all renamed into place
         assert!(
-            fs::read_dir(&dir)
+            fs::read_dir(&dir).unwrap().all(|f| !f
                 .unwrap()
-                .all(|f| !f.unwrap().file_name().to_string_lossy().ends_with(".tmp"))
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp"))
         );
 
         // an unsafe name anywhere in the sequence is rejected before anything is written

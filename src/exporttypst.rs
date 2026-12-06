@@ -6,6 +6,7 @@ use crate::GlossOccurrance;
 use crate::HashMap;
 use crate::WordType;
 use crate::WordUuid;
+use crate::texts::space_before;
 
 //https://stackoverflow.com/questions/79173197/how-to-escape-string-for-typst
 fn escape_typst(s: &str) -> String {
@@ -80,7 +81,7 @@ impl ExportDocument for ExportTypst {
     ) -> String {
         let re = &*crate::SECTION_RE;
         let mut res = String::from("");
-        let mut prev_non_space = true;
+        let mut prev_space_right = false; //does the previous word or mark take a space on its right?
         //let mut last_type = WordType::InvalidType;
         let mut is_verse_section = false;
         let mut verse_speaker: Option<String> = None;
@@ -117,19 +118,10 @@ impl ExportDocument for ExportTypst {
                 WordType::WorkTitle => res.push_str(
                     format!("\n#align(center)[{}]\n\\\n\\\n", escape_typst(&w.word.word)).as_str(),
                 ),
-                WordType::Word | WordType::Punctuation => {
-                    //0 | 1
-                    let punc = vec![
-                        ".", ",", "·", "·", ";", ";", ">", "]", ")", ",\"", ".”", ".\"", "·\"",
-                        "·\"", ".’",
-                    ];
+                _ if w.word.word_type.is_word_or_punctuation() => {
                     let s = format!(
                         "{}{}",
-                        if punc.contains(&w.word.word.as_str()) || prev_non_space {
-                            ""
-                        } else {
-                            " "
-                        },
+                        space_before(&w.word, &mut prev_space_right),
                         escape_typst(&w.word.word)
                     );
                     if is_verse_section {
@@ -137,7 +129,6 @@ impl ExportDocument for ExportTypst {
                     } else {
                         res.push_str(&s);
                     }
-                    prev_non_space = w.word.word == "<" || w.word.word == "[" || w.word.word == "(";
                 }
                 WordType::ParaWithIndent => res.push_str("\n\n#h(2em)\n"),
                 WordType::ParaNoIndent => res.push_str("\n\n"),
@@ -170,7 +161,7 @@ impl ExportDocument for ExportTypst {
                     };
 
                     res.push_str(s.as_str());
-                    prev_non_space = true;
+                    prev_space_right = false;
                 }
                 WordType::Speaker => {
                     //fix me can't add this in middle of a versetable
@@ -202,6 +193,8 @@ impl ExportDocument for ExportTypst {
                         verse_speaker = Some(w.word.word.clone());
                     } else {
                         res.push_str(format!("\n\n#strong[{}] ", w.word.word).as_str());
+                        //the label ends with its own space, so the next word doesn't add another
+                        prev_space_right = false;
                     }
                 }
                 WordType::InlineVerseSpeaker => {
@@ -209,6 +202,8 @@ impl ExportDocument for ExportTypst {
                         verse_speaker = Some(w.word.word.clone());
                     } else {
                         res.push_str(format!("\n\n#strong[{}] ", w.word.word).as_str());
+                        //the label ends with its own space, so the next word doesn't add another
+                        prev_space_right = false;
                     }
                 }
                 _ => (),

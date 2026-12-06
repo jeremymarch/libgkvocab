@@ -5,6 +5,7 @@ use crate::GlossOccurrance;
 use crate::HashMap;
 use crate::WordType;
 use crate::WordUuid;
+use crate::texts::space_before;
 use crate::{escape_html, escape_html_allow_basic};
 
 fn complete_verse_line(
@@ -78,7 +79,7 @@ impl ExportDocument for ExportHTML {
     ) -> String {
         let re = &*crate::SECTION_RE;
         let mut res = String::from("");
-        let mut prev_non_space = true;
+        let mut prev_space_right = false; //does the previous word or mark take a space on its right?
         //let mut last_type = WordType::InvalidType;
         let mut is_verse_section = false;
         let mut verse_speaker: Option<String> = None;
@@ -115,22 +116,17 @@ impl ExportDocument for ExportHTML {
                     }
                     verse_line_number = escape_html(&w.word.word.replace("[line]", ""));
                 }
-                WordType::WorkTitle => {
-                    res.push_str(format!("<div class='TextTitle'>{}</div>\n", escape_html(&w.word.word)).as_str())
-                }
-                WordType::Word | WordType::Punctuation => {
-                    //0 | 1
-                    let punc = vec![
-                        ".", ",", "·", "·", ";", ";", ">", "]", ")", ",\"", ".”", ".\"", "·\"",
-                        "·\"", ".’",
-                    ];
+                WordType::WorkTitle => res.push_str(
+                    format!(
+                        "<div class='TextTitle'>{}</div>\n",
+                        escape_html(&w.word.word)
+                    )
+                    .as_str(),
+                ),
+                _ if w.word.word_type.is_word_or_punctuation() => {
                     let s = format!(
                         "{}{}",
-                        if punc.contains(&w.word.word.as_str()) || prev_non_space {
-                            ""
-                        } else {
-                            " "
-                        },
+                        space_before(&w.word, &mut prev_space_right),
                         escape_html(&w.word.word)
                     );
                     let this_word = format!(
@@ -142,7 +138,6 @@ impl ExportDocument for ExportHTML {
                     } else {
                         res.push_str(&this_word);
                     }
-                    prev_non_space = w.word.word == "<" || w.word.word == "[" || w.word.word == "(";
                 }
                 WordType::ParaWithIndent => {
                     if para_open {
@@ -159,7 +154,11 @@ impl ExportDocument for ExportHTML {
                     res.push_str("\n<div class='ParaNotIndented'>\n");
                 }
                 WordType::SectionTitle => res.push_str(
-                    format!("<div class='SectionTitle'>{}</div>\n", escape_html(&w.word.word)).as_str(),
+                    format!(
+                        "<div class='SectionTitle'>{}</div>\n",
+                        escape_html(&w.word.word)
+                    )
+                    .as_str(),
                 ),
                 WordType::Section => {
                     if section_open {
@@ -178,32 +177,44 @@ impl ExportDocument for ExportHTML {
                         if subsection == "1" {
                             format!("<span class='Section'>{}</span>\n", escape_html(section))
                         } else {
-                            format!("<span class='SubSection'>{}</span>\n", escape_html(subsection))
+                            format!(
+                                "<span class='SubSection'>{}</span>\n",
+                                escape_html(subsection)
+                            )
                         }
                     } else {
-                        format!("<span class='Section'>{}</span>\n", escape_html(&section_input))
+                        format!(
+                            "<span class='Section'>{}</span>\n",
+                            escape_html(&section_input)
+                        )
                     };
 
                     res.push_str(s.as_str());
-                    //if last_type == WordType::InvalidType || last_type == WordType::ParaWithIndent {
-                    //-1 || 6
-                    prev_non_space = true;
-                    // } else {
-                    //     prev_non_space = false;
-                    // }
+                    //no space between a section number and the word after it
+                    prev_space_right = false;
                 }
                 WordType::Speaker => {
-                    let s = format!("<span class='Speaker'>{}</span> ", escape_html(&w.word.word));
+                    let s = format!(
+                        "<span class='Speaker'>{}</span> ",
+                        escape_html(&w.word.word)
+                    );
                     res.push_str(s.as_str());
+                    //the label ends with its own space, so the next word doesn't add another
+                    prev_space_right = false;
                 }
                 WordType::InlineSpeaker => {
                     if is_verse_section {
                         verse_speaker = Some(escape_html(&w.word.word));
                     } else {
                         res.push_str(
-                            format!(" <span class='InlineSpeaker'>{}</span> ", escape_html(&w.word.word))
-                                .as_str(),
+                            format!(
+                                " <span class='InlineSpeaker'>{}</span> ",
+                                escape_html(&w.word.word)
+                            )
+                            .as_str(),
                         );
+                        //the label ends with its own space, so the next word doesn't add another
+                        prev_space_right = false;
                     }
                 }
                 WordType::InlineVerseSpeaker => {
@@ -211,9 +222,14 @@ impl ExportDocument for ExportHTML {
                         verse_speaker = Some(escape_html(&w.word.word));
                     } else {
                         res.push_str(
-                            format!(" <span class='InlineSpeaker'>{}</span> ", escape_html(&w.word.word))
-                                .as_str(),
+                            format!(
+                                " <span class='InlineSpeaker'>{}</span> ",
+                                escape_html(&w.word.word)
+                            )
+                            .as_str(),
                         );
+                        //the label ends with its own space, so the next word doesn't add another
+                        prev_space_right = false;
                     }
                 }
                 _ => (),

@@ -23,6 +23,79 @@ pub enum WordType {
     #[default]
     InvalidType = 13,
     InlineVerseSpeaker = 14,
+    //punctuation, named for where it takes spaces: a space is put between two tokens
+    //only when the left one takes a space on its right and the right one takes a space on its left
+    PunctuationSpaceLeft = 15,  //e.g. ( [ <
+    PunctuationSpaceRight = 16, //e.g. . , · ; ) ] >
+    PunctuationSpaceBoth = 17,  //e.g. ...
+    PunctuationNoSpace = 18,    //e.g. — or a hyphen joining a word split across lines
+}
+
+impl WordType {
+    pub fn is_punctuation(&self) -> bool {
+        matches!(
+            self,
+            WordType::Punctuation
+                | WordType::PunctuationSpaceLeft
+                | WordType::PunctuationSpaceRight
+                | WordType::PunctuationSpaceBoth
+                | WordType::PunctuationNoSpace
+        )
+    }
+
+    pub fn is_word_or_punctuation(&self) -> bool {
+        *self == WordType::Word || self.is_punctuation()
+    }
+
+    //(takes a space on its left, takes a space on its right) for words and punctuation.
+    //the older Punctuation type has no spacing of its own, so it is guessed from the text.
+    pub fn spacing(&self, text: &str) -> (bool, bool) {
+        match self {
+            WordType::PunctuationSpaceLeft => (true, false),
+            WordType::PunctuationSpaceRight => (false, true),
+            WordType::PunctuationSpaceBoth => (true, true),
+            WordType::PunctuationNoSpace => (false, false),
+            WordType::Punctuation => punctuation_type(text).spacing(text),
+            _ => (true, true),
+        }
+    }
+}
+
+//the punctuation type for a mark, judged from its text alone: used when importing text, and for
+//words of the older Punctuation type. context sometimes decides otherwise (e.g. a quotation mark
+//can open or close), so the type stored on a word takes precedence.
+pub fn punctuation_type(text: &str) -> WordType {
+    const CLOSING: [&str; 13] = [
+        ".", ",", "·", "\u{0387}", ";", "\u{037E}", ":", "!", ")", "]", ">", "»", "”",
+    ];
+    const OPENING: [&str; 6] = ["(", "[", "<", "«", "“", "‘"];
+    const CLOSING_QUOTES: [char; 5] = ['’', '”', '»', '"', '\''];
+    let text = text.trim();
+    let mut chars = text.chars();
+    //a stop followed by closing quotes, e.g. .’ or ,"
+    let stop_then_quotes = chars
+        .next()
+        .is_some_and(|c| ".,·\u{0387};\u{037E}:!".contains(c))
+        && chars.clone().next().is_some()
+        && chars.all(|c| CLOSING_QUOTES.contains(&c));
+    if CLOSING.contains(&text) || stop_then_quotes {
+        WordType::PunctuationSpaceRight
+    } else if OPENING.contains(&text) {
+        WordType::PunctuationSpaceLeft
+    } else if text == "—" {
+        WordType::PunctuationNoSpace
+    } else {
+        WordType::PunctuationSpaceBoth
+    }
+}
+
+//the space, if any, to put before a word or punctuation mark; updates prev_space_right
+//(whether the previous word or mark takes a space on its right) for the next one
+pub fn space_before(word: &Word, prev_space_right: &mut bool) -> &'static str {
+    let (left, right) = word.word_type.spacing(&word.word);
+    let space = if left && *prev_space_right { " " } else { "" };
+    *prev_space_right = right;
+    space
 }
 
 impl FromStr for WordType {
@@ -44,6 +117,10 @@ impl FromStr for WordType {
             "Desc" => Ok(WordType::Desc),
             "InvalidType" => Ok(WordType::InvalidType),
             "InlineVerseSpeaker" => Ok(WordType::InlineVerseSpeaker),
+            "PunctuationSpaceLeft" => Ok(WordType::PunctuationSpaceLeft),
+            "PunctuationSpaceRight" => Ok(WordType::PunctuationSpaceRight),
+            "PunctuationSpaceBoth" => Ok(WordType::PunctuationSpaceBoth),
+            "PunctuationNoSpace" => Ok(WordType::PunctuationNoSpace),
             _ => Err(format!("'{}' is not a valid variant for WordType", s)),
         }
     }
@@ -66,6 +143,10 @@ impl fmt::Display for WordType {
             WordType::Desc => write!(f, "Desc"),
             WordType::InvalidType => write!(f, "InvalidType"),
             WordType::InlineVerseSpeaker => write!(f, "InlineVerseSpeaker"),
+            WordType::PunctuationSpaceLeft => write!(f, "PunctuationSpaceLeft"),
+            WordType::PunctuationSpaceRight => write!(f, "PunctuationSpaceRight"),
+            WordType::PunctuationSpaceBoth => write!(f, "PunctuationSpaceBoth"),
+            WordType::PunctuationNoSpace => write!(f, "PunctuationNoSpace"),
         }
     }
 }

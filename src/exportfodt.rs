@@ -6,6 +6,7 @@ use crate::GlossOccurrance;
 use crate::HashMap;
 use crate::WordType;
 use crate::WordUuid;
+use crate::texts::space_before;
 
 //hidden paragraph whose text the odd page header shows via a style-ref field,
 //so the header text can change from page to page like \fancyhead[OR] in latex
@@ -143,7 +144,7 @@ impl ExportDocument for ExportFodt {
     ) -> String {
         let re = &*crate::SECTION_RE;
         let mut res = String::from("");
-        let mut prev_non_space = true;
+        let mut prev_space_right = false; //does the previous word or mark take a space on its right?
         //let mut last_type = WordType::InvalidType;
         let mut is_verse_section = false;
         let mut verse_speaker: Option<String> = None;
@@ -210,19 +211,10 @@ impl ExportDocument for ExportFodt {
                         .as_str(),
                     )
                 }
-                WordType::Word | WordType::Punctuation => {
-                    //0 | 1
-                    let punc = vec![
-                        ".", ",", "·", "·", ";", ";", ">", "]", ")", ",\"", ".”", ".\"", "·\"",
-                        "·\"", ".’",
-                    ];
+                _ if w.word.word_type.is_word_or_punctuation() => {
                     let s = format!(
                         "{}{}",
-                        if punc.contains(&w.word.word.as_str()) || prev_non_space {
-                            ""
-                        } else {
-                            " "
-                        },
+                        space_before(&w.word, &mut prev_space_right),
                         escape_fodt(&w.word.word)
                     );
                     if is_verse_section {
@@ -238,7 +230,6 @@ impl ExportDocument for ExportFodt {
                         }
                         res.push_str(&s);
                     }
-                    prev_non_space = w.word.word == "<" || w.word.word == "[" || w.word.word == "(";
                 }
                 WordType::ParaWithIndent => {
                     if para_open {
@@ -319,7 +310,7 @@ impl ExportDocument for ExportFodt {
                     //the space separates the previous word from the next one; the frame takes no room in the line
                     res.push(' ');
                     res.push_str(s.as_str());
-                    prev_non_space = true;
+                    prev_space_right = false;
                 }
                 WordType::Speaker => {
                     //fix me can't add this in middle of a versetable
@@ -380,7 +371,7 @@ impl ExportDocument for ExportFodt {
                             )
                             .as_str(),
                         );
-                        prev_non_space = true;
+                        prev_space_right = false;
                     }
                 }
                 WordType::InlineVerseSpeaker => {

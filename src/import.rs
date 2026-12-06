@@ -1,10 +1,12 @@
 #[cfg(feature = "morpheus")]
 use crate::morpheus_lemmatize;
+use crate::texts::punctuation_type;
 use crate::{GlossUuid, Sequence, Text, Word, WordType, get_entity, sanitize_greek};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use quick_xml::name::QName;
 use std::collections::{HashMap, HashSet};
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 #[cfg(feature = "morpheus")]
@@ -54,7 +56,17 @@ fn is_combining_mark(c: char) -> bool {
     unicode_normalization::char::is_combining_mark(c)
 }
 
-fn split_words(text: &str) -> Vec<Word> {
+//whether the source text has a space before and after a punctuation mark:
+//None where it can't be known, at the edge of a chunk of text whose whitespace the xml reader trimmed
+#[derive(Clone, Copy, Default)]
+struct SourceSpacing {
+    before: Option<bool>,
+    after: Option<bool>,
+}
+
+//splits text into words and punctuation; punctuation gets a provisional type, and its spacing in the
+//source is recorded so assign_punctuation_types can settle the type once the whole text is read
+fn split_words(text: &str, spacing: &mut HashMap<Uuid, SourceSpacing>) -> Vec<Word> {
     let mut words: Vec<Word> = vec![];
     let mut last = 0;
 
@@ -71,11 +83,29 @@ fn split_words(text: &str) -> Vec<Word> {
             });
         }
         //add word separators
-        if matched != " " && matched != "\n" && matched != "\t" {
+        if !matched.chars().all(char::is_whitespace) {
+            let uuid = Uuid::new_v4();
+            let end = index + matched.len();
+            //a neighbouring comma or bracket says nothing about this mark's own spacing
+            //(e.g. ἔγωγ’, has no space after the elision only because of the comma)
+            let side = |c: Option<char>, uninformative: WordType| match c {
+                Some(c) if punctuation_type(&c.to_string()) == uninformative => None,
+                c => c.map(char::is_whitespace),
+            };
+            spacing.insert(
+                uuid,
+                SourceSpacing {
+                    before: side(
+                        text[..index].chars().next_back(),
+                        WordType::PunctuationSpaceLeft,
+                    ),
+                    after: side(text[end..].chars().next(), WordType::PunctuationSpaceRight),
+                },
+            );
             words.push(Word {
-                uuid: Uuid::new_v4(),
+                uuid,
                 word: matched.to_string(),
-                word_type: WordType::Punctuation,
+                word_type: punctuation_type(matched),
                 gloss_uuid: None,
             });
         }
@@ -92,6 +122,131 @@ fn split_words(text: &str) -> Vec<Word> {
     }
 
     words
+}
+
+fn has_breathing(c: char) -> bool {
+    std::iter::once(c)
+        .nfd()
+        .any(|d| d == '\u{0313}' || d == '\u{0314}')
+}
+
+//the type of a punctuation mark whose spacing never varies, e.g. a comma; None for ambiguous marks
+fn fixed_punctuation_type(text: &str) -> Option<WordType> {
+    match punctuation_type(text) {
+        WordType::PunctuationSpaceBoth => None,
+        t => Some(t),
+    }
+}
+
+//the type the source text's spacing shows, when it shows one:
+//a space on only one side, or on neither side. spaces on both sides are often just
+//sloppy tokenizing (e.g. ποιηταὶ " βαρβάρων), so they decide nothing.
+fn type_from_source_spacing(spacing: SourceSpacing) -> Option<WordType> {
+    match (spacing.before, spacing.after) {
+        (Some(false), Some(false)) => Some(WordType::PunctuationNoSpace),
+        (Some(true) | None, Some(false)) => Some(WordType::PunctuationSpaceLeft),
+        (Some(false), Some(true) | None) => Some(WordType::PunctuationSpaceRight),
+        _ => None,
+    }
+}
+
+//when neither the mark nor the source spacing decides, judge from the words around the mark
+fn punctuation_type_from_context(
+    words: &[Word],
+    i: usize,
+    quote_open: &mut bool,
+    crux_open: &mut bool,
+) -> WordType {
+    let text = words[i].word.as_str();
+    let prev = i.checked_sub(1).map(|p| &words[p]);
+    let next = words.get(i + 1);
+    let is_word = |w: Option<&Word>| w.is_some_and(|w| w.word_type == WordType::Word);
+    let first_char = |w: Option<&Word>| w.and_then(|w| w.word.chars().next());
+    match text {
+        //elided vowels and breathings split off the next word, e.g. ' Ἀχαιοῖς
+        "'" | "’" | "\u{0313}" => WordType::PunctuationSpaceLeft,
+        //stray marks inside a word
+        "◊" | "\u{0342}" => WordType::PunctuationNoSpace,
+        "-" => {
+            //a word split by a hyphen: the part before can't end in final sigma, and the part
+            //after can't start with a breathing (only a word's first letter has one)
+            let splits = is_word(prev) && !prev.is_some_and(|p| p.word.ends_with('ς'));
+            if splits && next.is_some_and(|n| n.word_type == WordType::VerseLine) {
+                //at the end of a verse line (αὐ- / τῷ): attach to the first part
+                let after = words.get(i + 2);
+                if is_word(after) && first_char(after).is_some_and(|c| !has_breathing(c)) {
+                    return WordType::PunctuationSpaceRight;
+                }
+            }
+            if splits
+                && is_word(next)
+                && first_char(next).is_some_and(|c| c.is_lowercase() && !has_breathing(c))
+            {
+                return WordType::PunctuationNoSpace; //within a line: τοσαύ-την
+            }
+            WordType::PunctuationSpaceBoth //a dash
+        }
+        "\"" => {
+            //a breathing split off a capital vowel, e.g. τῇ " Ἡρῃ, is not a quotation mark
+            if is_word(prev)
+                && is_word(next)
+                && first_char(next).is_some_and(|c| c.is_uppercase() && has_breathing(c))
+            {
+                return WordType::PunctuationSpaceLeft;
+            }
+            //a quotation closes when one is open, unless it follows a raised dot or colon,
+            //which introduce speech
+            let introduces =
+                prev.is_some_and(|p| matches!(p.word.as_str(), "·" | "\u{0387}" | ":"));
+            if *quote_open && !introduces {
+                *quote_open = false;
+                WordType::PunctuationSpaceRight
+            } else {
+                *quote_open = true;
+                WordType::PunctuationSpaceLeft
+            }
+        }
+        "†" => {
+            //cruces usually enclose a corrupt passage, † ἀψαγην †; a lone one marks the next word
+            let recent = words[i.saturating_sub(3)..i].iter().any(|w| w.word == "†");
+            if recent && *crux_open {
+                *crux_open = false;
+                WordType::PunctuationSpaceRight
+            } else {
+                *crux_open = true;
+                WordType::PunctuationSpaceLeft
+            }
+        }
+        _ => WordType::PunctuationSpaceBoth,
+    }
+}
+
+//settle the type of each punctuation mark: marks like commas always take the same type;
+//otherwise the source text's spacing decides, and failing that the words around the mark
+fn assign_punctuation_types(words: &mut [Word], spacing: &HashMap<Uuid, SourceSpacing>) {
+    let mut quote_open = false;
+    let mut crux_open = false;
+    for i in 0..words.len() {
+        if !words[i].word_type.is_punctuation() {
+            continue;
+        }
+        let text = words[i].word.clone();
+        let source = spacing.get(&words[i].uuid).copied().unwrap_or_default();
+        let word_type = if let Some(t) = fixed_punctuation_type(&text) {
+            t
+        } else if let Some(t) = type_from_source_spacing(source) {
+            //keep quotation marks and cruces paired however their type was decided
+            match text.as_str() {
+                "\"" => quote_open = t == WordType::PunctuationSpaceLeft,
+                "†" => crux_open = t == WordType::PunctuationSpaceLeft,
+                _ => (),
+            }
+            t
+        } else {
+            punctuation_type_from_context(words, i, &mut quote_open, &mut crux_open)
+        };
+        words[i].word_type = word_type;
+    }
 }
 
 //builds a lemmatizer of all previous word/gloss pairs which do not have collisions
@@ -167,6 +322,7 @@ where
 
 pub fn import_text(xml_string: &str) -> Result<Text, quick_xml::Error> {
     let mut words: Vec<Word> = Vec::new();
+    let mut spacing: HashMap<Uuid, SourceSpacing> = HashMap::default();
 
     let mut reader = Reader::from_str(xml_string);
     reader.config_mut().trim_text(true); //FIX ME: check docs, do we want true here?
@@ -286,7 +442,7 @@ pub fn import_text(xml_string: &str) -> Result<Text, quick_xml::Error> {
                 if in_text && !text.is_empty() {
                     //let seperator = Regex::new(r"([ ,.;]+)").expect("Invalid regex");
                     let clean_string = sanitize_greek(text);
-                    words.extend_from_slice(&split_words(&clean_string)[..]);
+                    words.append(&mut split_words(&clean_string, &mut spacing));
                 }
             }
             // unescape and decode the text event using the reader encoding
@@ -301,7 +457,7 @@ pub fn import_text(xml_string: &str) -> Result<Text, quick_xml::Error> {
                     } else if in_text {
                         //let seperator = Regex::new(r"([ ,.;]+)").expect("Invalid regex");
                         let clean_string = sanitize_greek(&s);
-                        words.extend_from_slice(&split_words(&clean_string)[..]);
+                        words.append(&mut split_words(&clean_string, &mut spacing));
                     }
                 }
             }
@@ -382,6 +538,8 @@ pub fn import_text(xml_string: &str) -> Result<Text, quick_xml::Error> {
             quick_xml::errors::IllFormedError::MissingDoctypeName,
         ));
     }
+
+    assign_punctuation_types(&mut words, &spacing);
 
     Ok(Text {
         text_name: work_title,

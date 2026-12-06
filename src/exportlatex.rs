@@ -5,6 +5,7 @@ use crate::GlossOccurrance;
 use crate::HashMap;
 use crate::WordType;
 use crate::WordUuid;
+use crate::texts::space_before;
 
 //https://tex.stackexchange.com/questions/34580/escape-character-in-latex
 fn escape_latex(s: &str) -> String {
@@ -77,7 +78,7 @@ impl ExportDocument for ExportLatex {
     ) -> String {
         let re = &*crate::SECTION_RE;
         let mut res = String::from("");
-        let mut prev_non_space = true;
+        let mut prev_space_right = false; //does the previous word or mark take a space on its right?
         //let mut last_type = WordType::InvalidType;
         let mut is_verse_section = false;
         let mut verse_speaker: Option<String> = None;
@@ -122,19 +123,10 @@ impl ExportDocument for ExportLatex {
                     )
                     .as_str(),
                 ),
-                WordType::Word | WordType::Punctuation => {
-                    //0 | 1
-                    let punc = vec![
-                        ".", ",", "·", "·", ";", ";", ">", "]", ")", ",\"", ".”", ".\"", "·\"",
-                        "·\"", ".’",
-                    ];
+                _ if w.word.word_type.is_word_or_punctuation() => {
                     let s = format!(
                         "{}{}",
-                        if punc.contains(&w.word.word.as_str()) || prev_non_space {
-                            ""
-                        } else {
-                            " "
-                        },
+                        space_before(&w.word, &mut prev_space_right),
                         w.word.word
                     );
                     if is_verse_section {
@@ -142,7 +134,6 @@ impl ExportDocument for ExportLatex {
                     } else {
                         res.push_str(&s);
                     }
-                    prev_non_space = w.word.word == "<" || w.word.word == "[" || w.word.word == "(";
                 }
                 WordType::ParaWithIndent => res.push_str("\n\\par\n"),
                 WordType::ParaNoIndent => res.push_str("\n\\noindent\n"),
@@ -170,12 +161,8 @@ impl ExportDocument for ExportLatex {
                     };
 
                     res.push_str(s.as_str());
-                    //if last_type == WordType::InvalidType || last_type == WordType::ParaWithIndent {
-                    //-1 || 6
-                    prev_non_space = true;
-                    // } else {
-                    //     prev_non_space = false;
-                    // }
+                    //no space between a section number and the word after it
+                    prev_space_right = false;
                 }
                 WordType::Speaker => {
                     let s = format!("\\begin{{center}}{}\\end{{center}}", w.word.word);
@@ -186,6 +173,8 @@ impl ExportDocument for ExportLatex {
                         verse_speaker = Some(w.word.word.clone());
                     } else {
                         res.push_str(format!("\\par \\textbf{{{}}} ", w.word.word).as_str());
+                        //the label ends with its own space, so the next word doesn't add another
+                        prev_space_right = false;
                     }
                 }
                 WordType::InlineVerseSpeaker => {
