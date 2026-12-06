@@ -89,6 +89,18 @@ static GREEK_COLLATOR: LazyLock<Collator> = LazyLock::new(|| {
     .expect("Greek collation data present")
 });
 
+//the Greek collator's sort key for s, as lowercase hex: comparing two of these as plain strings
+//gives the same order as GREEK_COLLATOR.compare, e.g. so the browser can sort glosses the same way
+pub fn collation_key(s: &str) -> String {
+    use std::fmt::Write;
+    let mut bytes: Vec<u8> = Vec::new();
+    let _ = GREEK_COLLATOR.as_borrowed().write_sort_key_to(s, &mut bytes);
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut hex, b| {
+        let _ = write!(hex, "{b:02x}");
+        hex
+    })
+}
+
 type WordUuid = Uuid;
 type GlossUuid = Uuid;
 
@@ -2753,6 +2765,29 @@ mod tests {
         );
         let output_path = "../gkvocab_data/ulgv3.html";
         let _ = fs::write(output_path, &doc);
+    }
+
+    #[test]
+    fn citest_collation_key() {
+        let keys = [
+            "αστυγειτων, αστυγειτονος, ο",
+            "Ελευσις, Ελευσινος, η",
+            "ελευθερος",
+            "πλην",
+            "Ζευς",
+            "ω",
+            "αβ",
+            "α",
+        ];
+        let mut by_collator: Vec<&str> = keys.to_vec();
+        let collator = GREEK_COLLATOR.as_borrowed();
+        by_collator.sort_by(|a, b| collator.compare(a, b));
+        let mut by_hex: Vec<&str> = keys.to_vec();
+        by_hex.sort_by_key(|k| collation_key(k));
+        assert_eq!(by_hex, by_collator);
+        // a capital doesn't put a key first, as it does by code point
+        assert!(collation_key("αστυγειτων") < collation_key("Ελευσις"));
+        assert!(collation_key("α").chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]

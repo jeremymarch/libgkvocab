@@ -32,8 +32,11 @@ impl ExportDocument for ExportHTML {
         let mut pos = String::from("");
         let mut def = String::from("");
         let mut is_glossed = String::from("");
+        let mut collation_key = String::from("");
         if let Some(gloss) = gloss_occurrance.gloss {
             gloss_id = gloss.uuid.to_string();
+            // hex ICU collation key, so the browser sorts glosses in the same order as the exports
+            collation_key = crate::collation_key(&gloss.sort_key);
             pos = escape_html_allow_basic(&gloss.pos);
             def = escape_html_allow_basic(&gloss.def);
             is_glossed = String::from("hqListWord");
@@ -54,7 +57,7 @@ impl ExportDocument for ExportHTML {
         };
         format!(
             r###"
-<div id="gloss-word-{word_id}" lemmaid="{gloss_id}" class="listword {is_glossed} {arrowed_state_class}" textseq="1" arrowedtextseq="1">
+<div id="gloss-word-{word_id}" lemmaid="{gloss_id}" data-collationkey="{collation_key}" class="listword {is_glossed} {arrowed_state_class}" textseq="1" arrowedtextseq="1">
     <div id="arrow{word_id}" class="listarrow"></div>
     <div class="glossHangingIndentDiv">
         <span class="realClickableGloss">
