@@ -237,6 +237,9 @@ pub struct GlossArrow {
 pub struct SequenceDescription {
     pub name: String,
     pub start_page: usize,
+    //when true, the exporters don't add blank pages between texts
+    //(xml: <sequence_description no_blank_pages="true">)
+    pub no_blank_pages: bool,
     pub gloss_names: Vec<String>,
     pub texts: Vec<TextDescription>,
     pub arrowed_words: Vec<GlossArrow>,
@@ -851,12 +854,15 @@ impl Sequence {
                 }
                 page_number += 1;
             }
-            if !page_number.is_multiple_of(2) {
-                page_number += 1;
+            //blank pages so the next text starts on a right-hand page, after at least one blank page
+            if !self.sequence_description.no_blank_pages {
+                if !page_number.is_multiple_of(2) {
+                    page_number += 1;
+                    doc.push_str(export.blank_page().as_str());
+                }
                 doc.push_str(export.blank_page().as_str());
+                page_number += 1;
             }
-            doc.push_str(export.blank_page().as_str());
-            page_number += 1;
             text_index += 1;
         }
         //make index
@@ -1293,6 +1299,7 @@ pub fn read_seq_desc_xml(xml: &str) -> Result<SequenceDescription, quick_xml::Er
     //let mut glosses = vec![];
     let mut texts = vec![];
     let mut arrowed_words = vec![];
+    let mut no_blank_pages = false;
 
     let mut current_seq_desc: SequenceDescription = Default::default();
     let mut current_text: TextDescription = Default::default();
@@ -1303,6 +1310,12 @@ pub fn read_seq_desc_xml(xml: &str) -> Result<SequenceDescription, quick_xml::Er
             Ok(Event::Start(e)) => {
                 if b"SequenceDefinition" == e.name().as_ref() {
                     current_seq_desc = Default::default();
+                } else if b"sequence_description" == e.name().as_ref() {
+                    for attr in e.attributes().flatten() {
+                        if attr.key == QName(b"no_blank_pages") {
+                            no_blank_pages = attr.value.as_ref() == b"true";
+                        }
+                    }
                 } else if b"text" == e.name().as_ref() {
                     for attribute_result in e.attributes() {
                         match attribute_result {
@@ -1410,6 +1423,7 @@ pub fn read_seq_desc_xml(xml: &str) -> Result<SequenceDescription, quick_xml::Er
     }
     current_seq_desc.arrowed_words = arrowed_words;
     current_seq_desc.texts = texts;
+    current_seq_desc.no_blank_pages = no_blank_pages;
     Ok(current_seq_desc)
 }
 
@@ -1420,7 +1434,12 @@ fn write_seq_desc_xml(seq_desc: &SequenceDescription) -> Result<String, quick_xm
 
     let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
 
-    writer.write_event(Event::Start(BytesStart::new("sequence_description")))?;
+    let mut start = BytesStart::new("sequence_description");
+    //only written when set, so existing files are unchanged
+    if seq_desc.no_blank_pages {
+        start.push_attribute(("no_blank_pages", "true"));
+    }
+    writer.write_event(Event::Start(start))?;
     writer
         .create_element("name")
         .write_text_content(BytesText::new(&seq_desc.name))?;
@@ -1955,6 +1974,7 @@ mod tests {
         let expected_seq_desc_struct = SequenceDescription {
             name: String::from("LGI - UPPER LEVEL GREEK ' < > \" &"),
             start_page: 24,
+            no_blank_pages: false,
             gloss_names: vec![String::from("glosses.xml")],
             texts: vec![
                 TextDescription {
@@ -2094,6 +2114,7 @@ mod tests {
         let sequence = SequenceDescription {
             name: String::from("SGI"),
             start_page: 3,
+            no_blank_pages: false,
             gloss_names: vec![String::from("H&Qplus")],
             arrowed_words: vec![
                 GlossArrow {
@@ -2224,6 +2245,7 @@ mod tests {
         let sequence = SequenceDescription {
             name: String::from("SGI"),
             start_page: 3,
+            no_blank_pages: false,
             gloss_names: vec![String::from("H&Qplus")],
             arrowed_words: vec![
                 GlossArrow {
@@ -2734,6 +2756,38 @@ mod tests {
     }
 
     #[test]
+    fn citest_no_blank_pages() {
+        let mut seq = Sequence::from_xml("../gkvocab_data/testsequence.xml").unwrap();
+        assert!(!seq.sequence_description.no_blank_pages);
+        // off by default, and then not written, so existing files don't change
+        let xml = seq.sequence_description.to_xml().unwrap();
+        assert!(!xml.contains("no_blank_pages"));
+
+        seq.sequence_description.no_blank_pages = true;
+        let xml = seq.sequence_description.to_xml().unwrap();
+        assert!(xml.contains(r#"<sequence_description no_blank_pages="true">"#));
+        assert!(SequenceDescription::from_xml(&xml).unwrap().no_blank_pages);
+
+        let options = GlossPageOptions {
+            filter_unique: true,
+            filter_invisible: true,
+            sort_key: true,
+        };
+        let export = ExportLatex {};
+        let blank = export.blank_page();
+        let blank_pages = |seq: &Sequence| {
+            seq.make_document(&seq.process().unwrap(), &export, &options)
+                .matches(&blank)
+                .count()
+        };
+        // only the opening blank page (when start_page is even) remains
+        let opening = usize::from(seq.sequence_description.start_page.is_multiple_of(2));
+        assert_eq!(blank_pages(&seq), opening);
+        seq.sequence_description.no_blank_pages = false;
+        assert!(blank_pages(&seq) > opening);
+    }
+
+    #[test]
     fn save_latex_document_from_file() {
         let seq = Sequence::from_xml("../gkvocab_data/testsequence.xml");
         assert!(seq.is_ok());
@@ -2912,6 +2966,7 @@ mod tests {
         let seq_desc = SequenceDescription {
             name: String::from("Test Sequence"),
             start_page: 1,
+            no_blank_pages: false,
             gloss_names: vec![String::from("gloss1.xml")],
             texts: vec![TextDescription {
                 display: true,
@@ -3016,6 +3071,7 @@ mod tests {
             sequence_description: SequenceDescription {
                 name: String::from("Test Sequence"),
                 start_page: 1,
+                no_blank_pages: false,
                 gloss_names: vec![],
                 texts: vec![],
                 arrowed_words: vec![
@@ -3102,6 +3158,7 @@ mod tests {
             sequence_description: SequenceDescription {
                 name: String::from("Test Sequence"),
                 start_page: 5,
+                no_blank_pages: false,
                 gloss_names: vec![],
                 texts: vec![
                     make_desc(true, "3,2,0"),
