@@ -5,6 +5,7 @@ use crate::GlossOccurrance;
 use crate::HashMap;
 use crate::WordType;
 use crate::WordUuid;
+use crate::{escape_html, escape_html_allow_basic};
 
 fn complete_verse_line(
     verse_speaker: Option<String>,
@@ -32,15 +33,15 @@ impl ExportDocument for ExportHTML {
         let mut is_glossed = String::from("");
         if let Some(gloss) = gloss_occurrance.gloss {
             gloss_id = gloss.uuid.to_string();
-            pos = gloss.pos.clone();
-            def = gloss.def.clone();
+            pos = escape_html_allow_basic(&gloss.pos);
+            def = escape_html_allow_basic(&gloss.def);
             is_glossed = String::from("hqListWord");
         }
 
         let real_lemma = if let Some(my_lemma) = lemma {
-            my_lemma.to_string()
+            escape_html_allow_basic(my_lemma)
         } else {
-            gloss_occurrance.word.word.to_string()
+            escape_html(&gloss_occurrance.word.word)
         };
         let word_id = gloss_occurrance.word.uuid;
         let running_count = gloss_occurrance.running_count.unwrap_or(0);
@@ -112,10 +113,10 @@ impl ExportDocument for ExportHTML {
                         verse_speaker = None;
                         verse_line = String::from("");
                     }
-                    verse_line_number = w.word.word.replace("[line]", "");
+                    verse_line_number = escape_html(&w.word.word.replace("[line]", ""));
                 }
                 WordType::WorkTitle => {
-                    res.push_str(format!("<div class='TextTitle'>{}</div>\n", w.word.word).as_str())
+                    res.push_str(format!("<div class='TextTitle'>{}</div>\n", escape_html(&w.word.word)).as_str())
                 }
                 WordType::Word | WordType::Punctuation => {
                     //0 | 1
@@ -130,11 +131,11 @@ impl ExportDocument for ExportHTML {
                         } else {
                             " "
                         },
-                        w.word.word
+                        escape_html(&w.word.word)
                     );
                     let this_word = format!(
-                        "<span id='text-word-{}' class='textword'>{}</span>",
-                        w.word.uuid, s
+                        "<span id='text-word-{}' class='textword' data-wordtype='{}'>{}</span>",
+                        w.word.uuid, w.word.word_type, s
                     );
                     if is_verse_section {
                         verse_line.push_str(&this_word);
@@ -158,7 +159,7 @@ impl ExportDocument for ExportHTML {
                     res.push_str("\n<div class='ParaNotIndented'>\n");
                 }
                 WordType::SectionTitle => res.push_str(
-                    format!("<div class='SectionTitle'>{}</div>\n", w.word.word).as_str(),
+                    format!("<div class='SectionTitle'>{}</div>\n", escape_html(&w.word.word)).as_str(),
                 ),
                 WordType::Section => {
                     if section_open {
@@ -175,12 +176,12 @@ impl ExportDocument for ExportHTML {
 
                         //To Do: for the next thee formats move space to start of line
                         if subsection == "1" {
-                            format!("<span class='Section'>{}</span>\n", section)
+                            format!("<span class='Section'>{}</span>\n", escape_html(section))
                         } else {
-                            format!("<span class='SubSection'>{}</span>\n", subsection)
+                            format!("<span class='SubSection'>{}</span>\n", escape_html(subsection))
                         }
                     } else {
-                        format!("<span class='Section'>{}</span>\n", section_input)
+                        format!("<span class='Section'>{}</span>\n", escape_html(&section_input))
                     };
 
                     res.push_str(s.as_str());
@@ -192,25 +193,25 @@ impl ExportDocument for ExportHTML {
                     // }
                 }
                 WordType::Speaker => {
-                    let s = format!("<span class='Speaker'>{}</span> ", w.word.word);
+                    let s = format!("<span class='Speaker'>{}</span> ", escape_html(&w.word.word));
                     res.push_str(s.as_str());
                 }
                 WordType::InlineSpeaker => {
                     if is_verse_section {
-                        verse_speaker = Some(w.word.word.clone());
+                        verse_speaker = Some(escape_html(&w.word.word));
                     } else {
                         res.push_str(
-                            format!(" <span class='InlineSpeaker'>{}</span> ", w.word.word)
+                            format!(" <span class='InlineSpeaker'>{}</span> ", escape_html(&w.word.word))
                                 .as_str(),
                         );
                     }
                 }
                 WordType::InlineVerseSpeaker => {
                     if is_verse_section {
-                        verse_speaker = Some(w.word.word.clone());
+                        verse_speaker = Some(escape_html(&w.word.word));
                     } else {
                         res.push_str(
-                            format!(" <span class='InlineSpeaker'>{}</span> ", w.word.word)
+                            format!(" <span class='InlineSpeaker'>{}</span> ", escape_html(&w.word.word))
                                 .as_str(),
                         );
                     }
@@ -252,7 +253,8 @@ impl ExportDocument for ExportHTML {
 
     fn page_start(&self, title: &str, page_number: usize) -> String {
         format!(
-            "\n<!--PAGE START-->\n<div class='Page'>\n<div class='PageTitle'>{title} - Page {page_number}</div>\n"
+            "\n<!--PAGE START-->\n<div class='Page'>\n<div class='PageTitle'>{} - Page {page_number}</div>\n",
+            escape_html(title)
         )
     }
 

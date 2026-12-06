@@ -1,6 +1,38 @@
 use crate::glosses::Gloss;
+use crate::texts::{Word, WordType};
 use crate::{GlossArrow, GlossUuid, GlosserError, Sequence, WordUuid};
 use uuid::Uuid;
+
+//paragraph markers carry no text; every other type needs some
+fn check_word(word: &str, word_type: &WordType) -> Result<(), GlosserError> {
+    match word_type {
+        WordType::PageBreak | WordType::InvalidType => Err(GlosserError::WordTypeNotAllowed),
+        WordType::ParaWithIndent | WordType::ParaNoIndent => Ok(()),
+        _ if word.trim().is_empty() => Err(GlosserError::WordEmpty),
+        _ => Ok(()),
+    }
+}
+
+//index into a text's words_per_page counts for the page holding word_index,
+//following the same pagination as make_single_page and get_page_for_word.
+//None when the word is on the last page, which holds the rest of the text and has no count to adjust.
+fn page_slot(pages: &[usize], text_len: usize, word_index: usize) -> Option<usize> {
+    let mut index = 0;
+    for (i, w) in pages.iter().enumerate() {
+        if i == pages.len() - 1 {
+            return None;
+        }
+        if text_len < index + w {
+            //make_single_page skips out of range pages without advancing
+            continue;
+        }
+        if word_index >= index && word_index < index + w {
+            return Some(i);
+        }
+        index += w;
+    }
+    None
+}
 
 //the user editable fields of a gloss
 pub struct GlossEdit<'a> {
@@ -22,6 +54,128 @@ impl GlossEdit<'_> {
 }
 
 impl Sequence {
+    //(text index, word index) of a word
+    fn find_word(&self, word_uuid: WordUuid) -> Option<(usize, usize)> {
+        self.texts.iter().enumerate().find_map(|(t_idx, t)| {
+            t.words
+                .iter()
+                .position(|w| w.uuid == word_uuid)
+                .map(|w_idx| (t_idx, w_idx))
+        })
+    }
+
+    //grow or shrink the page holding word_index by one word, so later page breaks don't shift
+    fn adjust_page_count(
+        &mut self,
+        t_idx: usize,
+        word_index: usize,
+        add: bool,
+    ) -> Result<(), GlosserError> {
+        let text_len = self.texts[t_idx].words.len();
+        let Some(desc) = self.sequence_description.texts.get_mut(t_idx) else {
+            return Ok(());
+        };
+        let mut pages: Vec<usize> = desc
+            .words_per_page
+            .split(',')
+            .filter_map(|s| s.trim().parse::<usize>().ok())
+            .collect();
+        if let Some(i) = page_slot(&pages, text_len, word_index) {
+            if add {
+                pages[i] += 1;
+            } else if pages[i] <= 1 {
+                return Err(GlosserError::WordLastOnPage);
+            } else {
+                pages[i] -= 1;
+            }
+            desc.words_per_page = pages
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+        }
+        Ok(())
+    }
+
+    //insert a new word before or after an existing word, on the same page as that word
+    pub fn insert_word(
+        &mut self,
+        target_uuid: WordUuid,
+        after: bool,
+        word: &str,
+        word_type: WordType,
+    ) -> Result<WordUuid, GlosserError> {
+        check_word(word, &word_type)?;
+        let (t_idx, w_idx) = self
+            .find_word(target_uuid)
+            .ok_or(GlosserError::WordNotFound)?;
+        self.adjust_page_count(t_idx, w_idx, true)?;
+        let uuid = Uuid::new_v4();
+        let pos = if after { w_idx + 1 } else { w_idx };
+        self.texts[t_idx].words.insert(
+            pos,
+            Word {
+                uuid,
+                gloss_uuid: None,
+                word_type,
+                word: word.trim().to_string(),
+            },
+        );
+        Ok(uuid)
+    }
+
+    pub fn update_word(
+        &mut self,
+        word_uuid: WordUuid,
+        word: &str,
+        word_type: WordType,
+    ) -> Result<(), GlosserError> {
+        check_word(word, &word_type)?;
+        let (t_idx, w_idx) = self
+            .find_word(word_uuid)
+            .ok_or(GlosserError::WordNotFound)?;
+        let w = &mut self.texts[t_idx].words[w_idx];
+        //only WordType::Word may be glossed (and so arrowed)
+        if word_type != WordType::Word && w.gloss_uuid.is_some() {
+            return Err(GlosserError::WordGlossedNonWordType);
+        }
+        w.word = word.trim().to_string();
+        w.word_type = word_type;
+        Ok(())
+    }
+
+    pub fn delete_word(&mut self, word_uuid: WordUuid) -> Result<(), GlosserError> {
+        let (t_idx, w_idx) = self
+            .find_word(word_uuid)
+            .ok_or(GlosserError::WordNotFound)?;
+        if self
+            .sequence_description
+            .arrowed_words
+            .iter()
+            .any(|a| a.word_uuid == word_uuid)
+        {
+            return Err(GlosserError::WordIsArrowed);
+        }
+        if self.texts[t_idx]
+            .appcrits
+            .as_ref()
+            .is_some_and(|a| a.iter().any(|ap| ap.word_uuid == word_uuid))
+        {
+            return Err(GlosserError::WordHasAppCrit);
+        }
+        if self
+            .sequence_description
+            .texts
+            .iter()
+            .any(|d| d.start == Some(word_uuid) || d.end == Some(word_uuid))
+        {
+            return Err(GlosserError::WordIsTextBoundary);
+        }
+        self.adjust_page_count(t_idx, w_idx, false)?;
+        self.texts[t_idx].words.remove(w_idx);
+        Ok(())
+    }
+
     pub fn update_gloss(
         &mut self,
         gloss_uuid: GlossUuid,

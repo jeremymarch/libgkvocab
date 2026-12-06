@@ -151,6 +151,14 @@ pub enum GlosserError {
     GlossMissingField,
     UpdateGlossNotFound,
     AddGlossNoGlossFile,
+    WordNotFound,
+    WordEmpty,
+    WordTypeNotAllowed,
+    WordIsArrowed,
+    WordHasAppCrit,
+    WordIsTextBoundary,
+    WordGlossedNonWordType,
+    WordLastOnPage,
 }
 
 impl fmt::Display for GlosserError {
@@ -189,6 +197,24 @@ impl fmt::Display for GlosserError {
             GlosserError::UpdateGlossNotFound => write!(f, "Update Gloss: Gloss not found"),
             GlosserError::AddGlossNoGlossFile => {
                 write!(f, "Add Gloss: Sequence has no gloss file")
+            }
+            GlosserError::WordNotFound => write!(f, "Word not found"),
+            GlosserError::WordEmpty => write!(f, "Word text must not be empty for this type"),
+            GlosserError::WordTypeNotAllowed => write!(f, "That word type is not allowed"),
+            GlosserError::WordIsArrowed => {
+                write!(f, "The word is arrowed: remove the arrow first")
+            }
+            GlosserError::WordHasAppCrit => {
+                write!(f, "The word has an apparatus criticus entry")
+            }
+            GlosserError::WordIsTextBoundary => {
+                write!(f, "The word marks the start or end of a text in the sequence")
+            }
+            GlosserError::WordGlossedNonWordType => {
+                write!(f, "The word is glossed: remove the gloss before changing its type")
+            }
+            GlosserError::WordLastOnPage => {
+                write!(f, "Cannot delete the only word on a page")
             }
         }
     }
@@ -1146,6 +1172,61 @@ fn get_entity(e: Cow<'_, str>) -> &str {
         std::borrow::Cow::Borrowed("quot") => "\"",
         _ => "",
     }
+}
+
+fn push_escaped_html_char(res: &mut String, c: char) {
+    match c {
+        '&' => res.push_str("&amp;"),
+        '<' => res.push_str("&lt;"),
+        '>' => res.push_str("&gt;"),
+        '"' => res.push_str("&quot;"),
+        '\'' => res.push_str("&#39;"),
+        _ => res.push(c),
+    }
+}
+
+//escape text for html element content or a quoted attribute
+pub fn escape_html(s: &str) -> String {
+    let mut res = String::with_capacity(s.len());
+    for c in s.chars() {
+        push_escaped_html_char(&mut res, c);
+    }
+    res
+}
+
+//the only markup gloss fields may contain: exact tags, no attributes
+const BASIC_HTML_TAGS: [(&str, &str, bool); 4] = [
+    ("<i>", "i", true),
+    ("</i>", "i", false),
+    ("<b>", "b", true),
+    ("</b>", "b", false),
+];
+
+//escape text for html, but keep <i>, </i>, <b>, and </b> (used for italics in glosses).
+//if those tags aren't properly opened, closed, and nested, everything is escaped instead,
+//so a stray tag can't restyle the rest of the page.
+pub fn escape_html_allow_basic(s: &str) -> String {
+    let mut res = String::with_capacity(s.len());
+    let mut open: Vec<&str> = vec![];
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        if let Some((tag, name, opening)) = BASIC_HTML_TAGS
+            .iter()
+            .find(|(tag, _, _)| rest.starts_with(tag))
+        {
+            if *opening {
+                open.push(name);
+            } else if open.pop() != Some(name) {
+                return escape_html(s);
+            }
+            res.push_str(tag);
+            rest = &rest[tag.len()..];
+        } else {
+            push_escaped_html_char(&mut res, c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    if open.is_empty() { res } else { escape_html(s) }
 }
 
 //one pass over the chars, rather than a chain of replace() calls each allocating a new string
@@ -2302,7 +2383,110 @@ mod tests {
         let (res, selected) = seq.get_glosses("πλην", 50);
         let ids: Vec<Uuid> = res.iter().map(|g| g.uuid).collect();
         assert!(ids.contains(&a) && ids.contains(&b));
-        assert!(selected == Some(a) || selected == Some(b));
+        // the data may already hold πλήν glosses; any gloss with the searched sort key may be selected
+        let selected = res.iter().find(|g| Some(g.uuid) == selected).unwrap();
+        assert_eq!(selected.sort_key, "πλην");
+    }
+
+    #[test]
+    fn citest_escape_html() {
+        assert_eq!(
+            escape_html(r#"<script>a&b "c" 'd'</script>"#),
+            "&lt;script&gt;a&amp;b &quot;c&quot; &#39;d&#39;&lt;/script&gt;"
+        );
+        assert_eq!(escape_html("δ'"), "δ&#39;");
+        assert_eq!(
+            escape_html_allow_basic("holy <i>(+ gen.)</i> H & Q <b>x</b>"),
+            "holy <i>(+ gen.)</i> H &amp; Q <b>x</b>"
+        );
+        assert_eq!(
+            escape_html_allow_basic("<i>a <b>b</b></i>"),
+            "<i>a <b>b</b></i>"
+        );
+        // anything else, or badly nested basic tags, is escaped
+        assert_eq!(
+            escape_html_allow_basic("<i onclick=x>a</i><img src=x>"),
+            "&lt;i onclick=x&gt;a&lt;/i&gt;&lt;img src=x&gt;"
+        );
+        assert_eq!(escape_html_allow_basic("<i>open"), "&lt;i&gt;open");
+        assert_eq!(escape_html_allow_basic("<i><b>x</i></b>"), "&lt;i&gt;&lt;b&gt;x&lt;/i&gt;&lt;/b&gt;");
+        assert_eq!(escape_html_allow_basic("</i>"), "&lt;/i&gt;");
+
+        // the existing glosses keep their italics
+        let seq = Sequence::from_xml("../gkvocab_data/testsequence.xml").unwrap();
+        let fallbacks: Vec<&str> = seq
+            .glosses
+            .iter()
+            .flat_map(|g| &g.gloss)
+            .flat_map(|g| [g.lemma.as_str(), g.pos.as_str(), g.def.as_str()])
+            .filter(|s| s.contains("<i>") || s.contains("<b>"))
+            .filter(|s| !escape_html_allow_basic(s).contains("<"))
+            .collect();
+        assert!(fallbacks.is_empty(), "badly nested tags: {:?}", fallbacks);
+    }
+
+    #[test]
+    fn citest_insert_update_delete_word() {
+        let orig = Sequence::from_xml("../gkvocab_data/testsequence.xml").unwrap();
+        let mut seq = orig.clone();
+        let pages_of = |s: &Sequence, t: usize| -> Vec<usize> {
+            s.sequence_description.texts[t]
+                .words_per_page
+                .split(',')
+                .filter_map(|p| p.trim().parse::<usize>().ok())
+                .collect()
+        };
+        // a displayed text with at least two pages
+        let t = (0..seq.texts.len())
+            .find(|&t| seq.sequence_description.texts[t].display && pages_of(&seq, t).len() > 2)
+            .unwrap();
+        let pages = pages_of(&seq, t);
+        assert!(pages[0] > 2);
+        let target = seq.texts[t].words[1].uuid;
+        let next_page_first = seq.texts[t].words[pages[0]].uuid;
+        let target_page = seq.get_page_for_word(target);
+        let next_page = seq.get_page_for_word(next_page_first);
+
+        // insert after the target: same page, later pages don't move
+        let new_id = seq.insert_word(target, true, " τεστ ", WordType::Word).unwrap();
+        assert_eq!(seq.texts[t].words[2].uuid, new_id);
+        assert_eq!(seq.texts[t].words[2].word, "τεστ");
+        assert_eq!(seq.get_page_for_word(new_id), target_page);
+        assert_eq!(seq.get_page_for_word(next_page_first), next_page);
+        assert_eq!(pages_of(&seq, t)[0], pages[0] + 1);
+        assert!(seq.verify(&seq.make_arrowed_words_hash(), &seq.make_glosses_hash()).is_ok());
+
+        // insert before the first word of the next page stays on the next page
+        let before = seq.insert_word(next_page_first, false, ",", WordType::Punctuation).unwrap();
+        assert_eq!(seq.get_page_for_word(before), next_page);
+        assert_eq!(pages_of(&seq, t)[0], pages[0] + 1);
+        seq.delete_word(before).unwrap();
+
+        seq.update_word(new_id, "1.2", WordType::Section).unwrap();
+        assert_eq!(seq.texts[t].words[2].word_type, WordType::Section);
+        assert!(matches!(
+            seq.update_word(new_id, "  ", WordType::Word),
+            Err(GlosserError::WordEmpty)
+        ));
+        assert!(seq.update_word(new_id, "", WordType::ParaWithIndent).is_ok());
+        assert!(matches!(
+            seq.update_word(new_id, "x", WordType::PageBreak),
+            Err(GlosserError::WordTypeNotAllowed)
+        ));
+
+        // deleting restores the original text and page counts
+        seq.delete_word(new_id).unwrap();
+        assert_eq!(seq.texts[t], orig.texts[t]);
+        assert_eq!(pages_of(&seq, t), pages);
+        assert!(matches!(seq.delete_word(new_id), Err(GlosserError::WordNotFound)));
+
+        // a glossed word can't become a non-word type, and an arrowed word can't be deleted
+        let arrowed = seq.sequence_description.arrowed_words[0].word_uuid;
+        assert!(matches!(
+            seq.update_word(arrowed, ",", WordType::Punctuation),
+            Err(GlosserError::WordGlossedNonWordType)
+        ));
+        assert!(matches!(seq.delete_word(arrowed), Err(GlosserError::WordIsArrowed)));
     }
 
     //this test requires local files and writes an FODT document of the HQ glosses
