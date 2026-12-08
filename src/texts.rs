@@ -165,11 +165,22 @@ pub struct Word {
     pub word: String,
 }
 
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Footnote {
+    pub n: String,
+    //the word the footnote is attached to; None if it cannot be determined
+    pub word_uuid: Option<WordUuid>,
+    pub entry: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Text {
     pub text_name: String,
     pub words: Vec<Word>,
     pub appcrits: Option<Vec<AppCrit>>,
+    //not used by the app yet, but kept when the text is read and written back
+    pub dialect_note: Option<String>,
+    pub footnotes: Vec<Footnote>,
 }
 
 impl Text {
@@ -205,6 +216,9 @@ pub fn read_text_xml(
 
     let mut current_word: Word = Default::default();
     let mut current_appcrit: AppCrit = Default::default();
+    let mut current_footnote: Footnote = Default::default();
+    let mut footnotes: Vec<Footnote> = vec![];
+    let mut dialect_note: Option<String> = None;
     let mut text_name = String::from("");
 
     let mut tags = vec![];
@@ -255,6 +269,18 @@ pub fn read_text_xml(
                             Err(e) => eprintln!("Error reading attribute: {:?}", e),
                         }
                     }
+                } else if b"footnote" == e.name().as_ref() {
+                    current_footnote = Default::default();
+                    for attr in e.attributes().flatten() {
+                        let value = std::str::from_utf8(&attr.value).unwrap_or("");
+                        if attr.key == QName(b"n") {
+                            current_footnote.n = value.to_string();
+                        } else if attr.key == QName(b"uuid") {
+                            current_footnote.word_uuid = Uuid::parse_str(value).ok();
+                        }
+                    }
+                } else if b"dialectnote" == e.name().as_ref() {
+                    dialect_note = Some(String::new());
                 } else if b"text" == e.name().as_ref() {
                     for attribute_result in e.attributes() {
                         match attribute_result {
@@ -277,6 +303,8 @@ pub fn read_text_xml(
                 let name = match e.name().as_ref() {
                     b"word" => "word",
                     b"appcrit" => "appcrit",
+                    b"footnote" => "footnote",
+                    b"dialectnote" => "dialectnote",
                     _ => "",
                 };
                 tags.push(name);
@@ -289,6 +317,8 @@ pub fn read_text_xml(
                     match *this_tag {
                         "word" => current_word.word.push_str(text),
                         "appcrit" => current_appcrit.entry.push_str(text),
+                        "footnote" => current_footnote.entry.push_str(text),
+                        "dialectnote" => dialect_note.get_or_insert_default().push_str(text),
                         _ => (), //println!("unknown tag: {}", this_tag),
                     }
                 }
@@ -304,6 +334,12 @@ pub fn read_text_xml(
                             .push_str(&quick_xml::escape::unescape(&text).unwrap()),
                         "appcrit" => current_appcrit
                             .entry
+                            .push_str(&quick_xml::escape::unescape(&text).unwrap()),
+                        "footnote" => current_footnote
+                            .entry
+                            .push_str(&quick_xml::escape::unescape(&text).unwrap()),
+                        "dialectnote" => dialect_note
+                            .get_or_insert_default()
                             .push_str(&quick_xml::escape::unescape(&text).unwrap()),
                         _ => (), //println!("unknown tag: {}", this_tag),
                     }
@@ -326,6 +362,9 @@ pub fn read_text_xml(
                         found_end = true;
                     }
                 }
+                if b"footnote" == e.name().as_ref() {
+                    footnotes.push(std::mem::take(&mut current_footnote));
+                }
                 if b"appcrit" == e.name().as_ref() {
                     appcrits.push(std::mem::take(&mut current_appcrit));
                 }
@@ -344,6 +383,8 @@ pub fn read_text_xml(
             Some(appcrits)
         },
         words: res,
+        dialect_note,
+        footnotes,
     })
 }
 
@@ -357,6 +398,11 @@ pub fn write_text_xml(text: &Text) -> Result<String, quick_xml::Error> {
     let mut gloss_start = BytesStart::new("text");
     gloss_start.push_attribute(("text_name", text.text_name.as_str()));
     writer.write_event(Event::Start(gloss_start))?;
+    if let Some(dialect_note) = text.dialect_note.as_ref() {
+        writer
+            .create_element("dialectnote")
+            .write_text_content(BytesText::new(dialect_note))?;
+    }
     if !text.words.is_empty() {
         writer.write_event(Event::Start(BytesStart::new("words")))?;
     }
@@ -393,6 +439,15 @@ pub fn write_text_xml(text: &Text) -> Result<String, quick_xml::Error> {
         if !appcrits.is_empty() {
             writer.write_event(Event::End(BytesEnd::new("appcrits")))?;
         }
+    }
+
+    for f in &text.footnotes {
+        let word_uuid = f.word_uuid.map(|u| u.to_string()).unwrap_or_default();
+        writer
+            .create_element("footnote")
+            .with_attribute(("n", f.n.as_str()))
+            .with_attribute(("uuid", word_uuid.as_str()))
+            .write_text_content(BytesText::new(&f.entry))?;
     }
 
     writer.write_event(Event::End(BytesEnd::new("text")))?;

@@ -1722,7 +1722,7 @@ fn update_uuids(seq: &Sequence) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use texts::{AppCrit, read_text_xml, write_text_xml};
+    use texts::{AppCrit, Footnote, read_text_xml, write_text_xml};
 
     fn get_filename_without_extension(full_path: &str) -> Option<&str> {
         use std::ffi::OsStr;
@@ -1891,6 +1891,8 @@ mod tests {
                     entry: String::from("2.1 ἡγοῖσθε (OCT, Carey); ἡγεῖσθαι P"),
                 },
             ]),
+            dialect_note: None,
+            footnotes: vec![],
             // words_per_page: String::from(
             //     "154, 151, 137, 72, 121, 63, 85, 107, 114, 142, 109, 79, 82, 81, 122, 99, 86, 110, 112, 151, 140, 99, 71, 117, 114, 1",
             // ),
@@ -1900,6 +1902,45 @@ mod tests {
 
         assert_eq!(text_struct.unwrap(), expected_text_struct);
         assert_eq!(xml_string.unwrap(), source_xml);
+    }
+
+    #[test]
+    fn citest_test_read_write_text_xml_notes_roundtrip() {
+        //dialect notes and footnotes are not used by the app yet but must survive a read/write
+        let source_xml = r###"<text text_name="Anaxagoras, fragment 12">
+  <dialectnote>DIALECT NOTE: Ionic &apos; &lt; &gt; &quot; &amp;
+1. a second line</dialectnote>
+  <words>
+    <word uuid="46bc20ad-bb8d-486f-a61e-fa783f0d558a" type="WorkTitle">Anaxagoras, fragment 12</word>
+    <word uuid="d8a70e71-f04b-430e-98da-359a98b12931" type="Word">τὰ</word>
+  </words>
+  <footnote n="1" uuid="d8a70e71-f04b-430e-98da-359a98b12931">τοῦτο μέν &amp; τοῦτο δέ</footnote>
+  <footnote n="2" uuid="">cannot be placed</footnote>
+</text>"###;
+        let text_struct = read_text_xml(source_xml, None, None).unwrap();
+        assert_eq!(text_struct.words.len(), 2);
+        assert_eq!(
+            text_struct.dialect_note.as_deref(),
+            Some("DIALECT NOTE: Ionic ' < > \" &\n1. a second line")
+        );
+        assert_eq!(
+            text_struct.footnotes,
+            vec![
+                Footnote {
+                    n: String::from("1"),
+                    word_uuid: Some(
+                        Uuid::parse_str("d8a70e71-f04b-430e-98da-359a98b12931").unwrap()
+                    ),
+                    entry: String::from("τοῦτο μέν & τοῦτο δέ"),
+                },
+                Footnote {
+                    n: String::from("2"),
+                    word_uuid: None,
+                    entry: String::from("cannot be placed"),
+                },
+            ]
+        );
+        assert_eq!(write_text_xml(&text_struct).unwrap(), source_xml);
     }
 
     #[test]
@@ -1953,6 +1994,8 @@ mod tests {
                     entry: String::from("2.1 ἡγοῖσθε (OCT, Carey); ἡγεῖσθαι P"),
                 },
             ]),
+            dialect_note: None,
+            footnotes: vec![],
         };
         assert_eq!(text_struct.unwrap(), expected_text_struct);
     }
@@ -2174,6 +2217,8 @@ mod tests {
             text_name: String::from(""),
             words,
             appcrits: Some(vec![]),
+            dialect_note: None,
+            footnotes: vec![],
         };
 
         let seq = Sequence {
@@ -2305,6 +2350,8 @@ mod tests {
             text_name: String::from(""),
             words,
             appcrits: Some(vec![]),
+            dialect_note: None,
+            footnotes: vec![],
         };
 
         let seq = Sequence {
@@ -3032,6 +3079,8 @@ mod tests {
                 ..Default::default()
             }],
             appcrits: None,
+            dialect_note: None,
+            footnotes: vec![],
         }];
 
         let sequence = Sequence {
@@ -3089,6 +3138,8 @@ mod tests {
                     word_d.clone(),
                 ],
                 appcrits: None,
+                dialect_note: None,
+                footnotes: vec![],
             },
             Text {
                 text_name: String::from("Text 2"),
@@ -3099,6 +3150,8 @@ mod tests {
                     make_word("f", Some(gloss_uuid)),
                 ],
                 appcrits: None,
+                dialect_note: None,
+                footnotes: vec![],
             },
         ];
 
@@ -3176,16 +3229,22 @@ mod tests {
                 text_name: String::from("Text 1"),
                 words: make_words(8),
                 appcrits: None,
+                dialect_note: None,
+                footnotes: vec![],
             },
             Text {
                 text_name: String::from("Hidden"),
                 words: make_words(4),
                 appcrits: None,
+                dialect_note: None,
+                footnotes: vec![],
             },
             Text {
                 text_name: String::from("Text 3"),
                 words: make_words(2),
                 appcrits: None,
+                dialect_note: None,
+                footnotes: vec![],
             },
         ];
 

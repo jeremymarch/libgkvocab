@@ -544,6 +544,8 @@ pub fn import_text(xml_string: &str) -> Result<Text, quick_xml::Error> {
     Ok(Text {
         text_name: work_title,
         appcrits: None,
+        dialect_note: None,
+        footnotes: vec![],
         words,
     })
 }
