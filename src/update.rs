@@ -13,21 +13,21 @@ fn check_word(word: &str, word_type: &WordType) -> Result<(), GlosserError> {
     }
 }
 
-//index into a text's words_per_page counts for the page holding word_index,
-//following the same pagination as make_single_page and get_page_for_word.
-//None when the word is on the last page, which holds the rest of the text and has no count to adjust.
-fn page_slot(pages: &[usize], text_len: usize, word_index: usize) -> Option<usize> {
+//index into a text's words_per_page counts for the page holding word_index, and the number of
+//words actually on that page, following the same pagination as make_single_page and get_page_for_word.
+//The last page holds the rest of the text, so its words are counted rather than read from its stored count.
+fn page_slot(pages: &[usize], text_len: usize, word_index: usize) -> Option<(usize, usize)> {
     let mut index = 0;
     for (i, w) in pages.iter().enumerate() {
         if i == pages.len() - 1 {
-            return None;
+            return (word_index >= index).then(|| (i, text_len.saturating_sub(index)));
         }
         if text_len < index + w {
             //make_single_page skips out of range pages without advancing
             continue;
         }
         if word_index >= index && word_index < index + w {
-            return Some(i);
+            return Some((i, *w));
         }
         index += w;
     }
@@ -80,8 +80,12 @@ impl Sequence {
             .split(',')
             .filter_map(|s| s.trim().parse::<usize>().ok())
             .collect();
-        if let Some(i) = page_slot(&pages, text_len, word_index) {
-            if add {
+        if let Some((i, on_page)) = page_slot(&pages, text_len, word_index) {
+            if i == pages.len() - 1 {
+                //the last page isn't used for pagination (it holds the rest of the text), but keep
+                //its count in step with the words on it so the counts add up to the text's length
+                pages[i] = if add { on_page + 1 } else { on_page.saturating_sub(1) };
+            } else if add {
                 pages[i] += 1;
             } else if pages[i] <= 1 {
                 return Err(GlosserError::WordLastOnPage);

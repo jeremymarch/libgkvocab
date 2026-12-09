@@ -2644,6 +2644,53 @@ mod tests {
     }
 
     #[test]
+    fn citest_insert_delete_word_last_page_count() {
+        let mut seq = Sequence::from_xml("../gkvocab_data/testsequence.xml").unwrap();
+        let pages_of = |s: &Sequence, t: usize| -> Vec<usize> {
+            s.sequence_description.texts[t]
+                .words_per_page
+                .split(',')
+                .filter_map(|p| p.trim().parse::<usize>().ok())
+                .collect()
+        };
+        // the last page holds the rest of the text: its count should always match what is on it
+        let last_count_ok = |s: &Sequence, t: usize| {
+            let p = pages_of(s, t);
+            p[p.len() - 1] == s.texts[t].words.len() - p[..p.len() - 1].iter().sum::<usize>()
+        };
+        let t = (0..seq.texts.len())
+            .find(|&t| seq.sequence_description.texts[t].display && pages_of(&seq, t).len() > 1)
+            .unwrap();
+        let pages = pages_of(&seq, t);
+        // a stale last-page count is put right by the next edit on that page
+        let mut stale = pages.clone();
+        *stale.last_mut().unwrap() += 7;
+        seq.sequence_description.texts[t].words_per_page =
+            stale.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",");
+
+        let len = seq.texts[t].words.len();
+        let target = seq.texts[t].words[len - 2].uuid;
+        let page = seq.get_page_for_word(target);
+        let first_word_page = seq.get_page_for_word(seq.texts[t].words[0].uuid);
+
+        let new_id = seq.insert_word(target, true, "τεστ", WordType::Word).unwrap();
+        assert_eq!(seq.get_page_for_word(new_id), page);
+        assert_eq!(pages_of(&seq, t)[..pages.len() - 1], pages[..pages.len() - 1]);
+        assert!(last_count_ok(&seq, t));
+
+        seq.delete_word(new_id).unwrap();
+        seq.delete_word(target).unwrap();
+        assert_eq!(seq.texts[t].words.len(), len - 1);
+        assert_eq!(pages_of(&seq, t)[..pages.len() - 1], pages[..pages.len() - 1]);
+        assert!(last_count_ok(&seq, t));
+        assert_eq!(seq.get_page_for_word(seq.texts[t].words[0].uuid), first_word_page);
+        assert!(
+            seq.verify(&seq.make_arrowed_words_hash(), &seq.make_glosses_hash())
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn citest_insert_update_delete_word() {
         let orig = Sequence::from_xml("../gkvocab_data/testsequence.xml").unwrap();
         let mut seq = orig.clone();
