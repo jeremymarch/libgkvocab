@@ -49,7 +49,7 @@ fn complete_verse_line(
     let escaped_num = escape_typst(verse_line_number);
     format!(
         "[{}],\n[{}],\n[{}],\n\n",
-        verse_speaker.as_ref().unwrap_or(&String::from("")),
+        escape_typst(verse_speaker.as_deref().unwrap_or("")),
         verse_line,
         if let Ok(i) = verse_line_number.to_string().parse::<i32>() {
             if i % 5 == 0 { verse_line_number } else { "" }
@@ -85,7 +85,7 @@ impl ExportDocument for ExportTypst {
         &self,
         gloss_occurrances: &[GlossOccurrance],
         appcrit_hash: &HashMap<WordUuid, String>,
-        _continues: bool,
+        continues: bool,
     ) -> String {
         let re = &*crate::SECTION_RE;
         let mut res = String::from("");
@@ -124,7 +124,11 @@ impl ExportDocument for ExportTypst {
                     verse_line_number = w.word.word.replace("[line]", "");
                 }
                 WordType::WorkTitle => res.push_str(
-                    format!("\n#align(center)[{}]\n\\\n\\\n", escape_typst(&w.word.word)).as_str(),
+                    format!(
+                        "\n#align(center)[#strong[{}]]\n\\\n\\\n",
+                        escape_typst(&w.word.word)
+                    )
+                    .as_str(),
                 ),
                 _ if w.word.word_type.is_word_or_punctuation() => {
                     let s = format!(
@@ -187,7 +191,9 @@ impl ExportDocument for ExportTypst {
                         res.push(')');
                     }
 
-                    res.push_str(&w.word.word);
+                    res.push_str(
+                        format!("\n#align(center)[{}]\n", escape_typst(&w.word.word)).as_str(),
+                    );
                     if is_verse_section {
                         res.push_str(
                             r###"
@@ -200,7 +206,9 @@ impl ExportDocument for ExportTypst {
                     if is_verse_section {
                         verse_speaker = Some(w.word.word.clone());
                     } else {
-                        res.push_str(format!("\n\n#strong[{}] ", w.word.word).as_str());
+                        res.push_str(
+                            format!("\n\n#strong[{}] ", escape_typst(&w.word.word)).as_str(),
+                        );
                         //the label ends with its own space, so the next word doesn't add another
                         prev_space_right = false;
                     }
@@ -209,7 +217,9 @@ impl ExportDocument for ExportTypst {
                     if is_verse_section {
                         verse_speaker = Some(w.word.word.clone());
                     } else {
-                        res.push_str(format!("\n\n#strong[{}] ", w.word.word).as_str());
+                        res.push_str(
+                            format!("\n\n#strong[{}] ", escape_typst(&w.word.word)).as_str(),
+                        );
                         //the label ends with its own space, so the next word doesn't add another
                         prev_space_right = false;
                     }
@@ -226,6 +236,9 @@ impl ExportDocument for ExportTypst {
             );
 
             res.push_str("\n)\n");
+        } else if continues {
+            //the paragraph continues on the next page: justify its last line like the others
+            res.push_str("#linebreak(justify: true)\n\n");
         } else {
             res.push_str("\n\n");
         }
@@ -255,14 +268,14 @@ impl ExportDocument for ExportTypst {
               header: context {{
                 let page = counter(page).get().first() // Get current page number
                 if calc.odd(page) {{
-                  align(right, "{}")
+                  align(right, [{}])
                 }} else {{
                   align(left, "LGI - UPPER LEVEL GREEK")
                 }}
               }}
             )
             "###,
-            title
+            escape_typst(title)
         )
     }
 
@@ -295,7 +308,7 @@ impl ExportDocument for ExportTypst {
           header: context {
             let page = counter(page).get().first() // Get current page number
             if calc.odd(page) {
-              align(right, "{%MAIN_TITLE%}")
+              align(right, [%MAIN_TITLE%])
             } else {
               align(left, "LGI - UPPER LEVEL GREEK")
             }
@@ -311,7 +324,7 @@ impl ExportDocument for ExportTypst {
             row-gutter: 0.07cm,)
         #let versetable = table.with(
             columns: (1.1cm, 9.0cm, 3.0cm),
-            align: start + top,
+            align: (start + top, start + top, end + top),
             stroke: none,
             row-gutter: 0.07cm,)
         #let placegloss = place.with(bottom, dx: -0.8cm)
@@ -337,7 +350,7 @@ impl ExportDocument for ExportTypst {
 "###;
 
         start
-            .replace("%MAIN_TITLE%", title)
+            .replace("%MAIN_TITLE%", &escape_typst(title))
             .replace("%PAGE_NUM%", start_page.to_string().as_str())
     }
 
@@ -362,7 +375,8 @@ impl ExportDocument for ExportTypst {
             latex.push_str(
                 format!(
                     "[{} #box(width: 1fr, repeat[.])],[#box(width: 1fr, repeat[.]) {}],",
-                    gloss.gloss_lemma, gloss.page_number
+                    escape_typst(&gloss.gloss_lemma),
+                    gloss.page_number
                 )
                 .as_str(),
             );
@@ -379,6 +393,7 @@ impl ExportDocument for ExportTypst {
     }
 
     fn blank_page(&self) -> String {
-        String::from(r##"#pagebreak()"##)
+        //clear the odd-page title, like the LaTeX \fancyhead[OR]{}
+        format!("{}#pagebreak()\n", self.page_start("", 0))
     }
 }
