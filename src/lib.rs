@@ -1557,6 +1557,10 @@ fn write_seq_desc_xml(seq_desc: &SequenceDescription) -> Result<String, quick_xm
     Ok(std::str::from_utf8(&result).unwrap().to_string())
 }
 
+//fonts used by the LaTeX export, included in the exported zip so doc.tex compiles as is
+pub const IFAOGREC_TTF: &[u8] = include_bytes!("../IFAOGrec.ttf");
+pub const IFAOGREC_BOLD_TTF: &[u8] = include_bytes!("../IFAOGrecBold.ttf");
+
 pub fn create_sequence_zip(seq: &Sequence, seq_file: &str) -> Option<Vec<u8>> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default();
@@ -1600,6 +1604,15 @@ pub fn create_sequence_zip(seq: &Sequence, seq_file: &str) -> Option<Vec<u8>> {
     let name = "doc.tex";
     let _ = zip.start_file(name, options);
     let _ = zip.write_all(doc.as_bytes());
+
+    // Fonts for doc.tex
+    for (name, bytes) in [
+        ("IFAOGrec.ttf", IFAOGREC_TTF),
+        ("IFAOGrecBold.ttf", IFAOGREC_BOLD_TTF),
+    ] {
+        let _ = zip.start_file(name, options);
+        let _ = zip.write_all(bytes);
+    }
 
     zip.finish().ok().map(|c| c.into_inner())
 }
@@ -3138,6 +3151,23 @@ mod tests {
 
         let zip_filename = "sequence.xml";
         let zip_data = create_sequence_zip(&sequence, zip_filename).expect("Failed to create zip");
+
+        // the LaTeX document and the fonts it needs are included
+        let mut archive = ZipArchive::new(Cursor::new(zip_data.clone())).unwrap();
+        for (name, bytes) in [
+            ("IFAOGrec.ttf", IFAOGREC_TTF),
+            ("IFAOGrecBold.ttf", IFAOGREC_BOLD_TTF),
+        ] {
+            let mut f = archive.by_name(name).expect("font missing from zip");
+            let mut buf = Vec::new();
+            f.read_to_end(&mut buf).unwrap();
+            assert_eq!(buf, bytes);
+        }
+        let mut tex = String::new();
+        archive.by_name("doc.tex").unwrap().read_to_string(&mut tex).unwrap();
+        assert!(tex.contains("BoldFont={IFAOGrecBold.ttf}"));
+        assert!(tex.contains("{IFAOGrec.ttf}"));
+
         let restored_sequence =
             from_sequence_zip(zip_data, zip_filename).expect("Failed to read zip");
 
