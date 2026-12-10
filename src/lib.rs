@@ -7,6 +7,8 @@ pub mod glosses;
 pub mod import;
 pub mod lines;
 pub mod texts;
+#[cfg(feature = "pdf")]
+pub mod typstpdf;
 pub mod update;
 
 #[cfg(feature = "morpheus")]
@@ -1591,6 +1593,29 @@ impl ExportFormat {
     }
 }
 
+/// The whole sequence as a document in the given format, as used by the exports
+pub fn make_export_document(seq: &Sequence, format: ExportFormat) -> Option<String> {
+    let gloss_occurrances = seq.process().ok()?;
+    let doc_options = GlossPageOptions {
+        filter_unique: true,
+        filter_invisible: true,
+        sort_key: true,
+    };
+    Some(match format {
+        ExportFormat::Latex => seq.make_document(&gloss_occurrances, &ExportLatex {}, &doc_options),
+        ExportFormat::Fodt => seq.make_document(&gloss_occurrances, &ExportFodt {}, &doc_options),
+        ExportFormat::Typst => seq.make_document(&gloss_occurrances, &ExportTypst {}, &doc_options),
+    })
+}
+
+/// PDF of the sequence: the Typst export compiled with the typst library
+#[cfg(feature = "pdf")]
+pub fn create_sequence_pdf(seq: &Sequence) -> Result<Vec<u8>, String> {
+    let doc = make_export_document(seq, ExportFormat::Typst)
+        .ok_or_else(|| String::from("Error processing sequence"))?;
+    typstpdf::typst_to_pdf(&doc)
+}
+
 pub fn create_sequence_zip(seq: &Sequence, seq_file: &str) -> Option<Vec<u8>> {
     create_sequence_zip_with_format(seq, seq_file, ExportFormat::Latex)
 }
@@ -1633,17 +1658,7 @@ pub fn create_sequence_zip_with_format(
     }
 
     // Document
-    let gloss_occurrances = seq.process().ok()?;
-    let doc_options = GlossPageOptions {
-        filter_unique: true,
-        filter_invisible: true,
-        sort_key: true,
-    };
-    let doc = match format {
-        ExportFormat::Latex => seq.make_document(&gloss_occurrances, &ExportLatex {}, &doc_options),
-        ExportFormat::Fodt => seq.make_document(&gloss_occurrances, &ExportFodt {}, &doc_options),
-        ExportFormat::Typst => seq.make_document(&gloss_occurrances, &ExportTypst {}, &doc_options),
-    };
+    let doc = make_export_document(seq, format)?;
     let _ = zip.start_file(format.doc_name(), options);
     let _ = zip.write_all(doc.as_bytes());
 
@@ -3143,6 +3158,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "pdf")]
+    #[test]
+    fn citest_typst_to_pdf() {
+        use exporttypst::ExportTypst;
+        // the real template header: imports the vendored packages and uses the IFAO font
+        let mut doc = ExportTypst {}.document_start("Test", 1);
+        doc.push_str("#fakeitalic(\"λόγος\") #strong[ἄνθρωπος] #sidenote[note] \\u{002A}αἰειγενέτης\n");
+        let pdf = typstpdf::typst_to_pdf(&doc).expect("compile");
+        assert!(pdf.starts_with(b"%PDF"));
+        // the font is embedded
+        assert!(pdf.windows(4).any(|w| w == b"IFAO"));
+
+        // errors report the line
+        let err = typstpdf::typst_to_pdf("ok\n#strong[unclosed").unwrap_err();
+        assert!(err.starts_with("line 2:"), "{}", err);
+        let err = typstpdf::typst_to_pdf("#import \"@preview/notthere:1.0.0\": x").unwrap_err();
+        assert!(err.contains("line 1"), "{}", err);
     }
 
     #[test]
