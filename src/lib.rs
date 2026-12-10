@@ -1561,7 +1561,46 @@ fn write_seq_desc_xml(seq_desc: &SequenceDescription) -> Result<String, quick_xm
 pub const IFAOGREC_TTF: &[u8] = include_bytes!("../IFAOGrec.ttf");
 pub const IFAOGREC_BOLD_TTF: &[u8] = include_bytes!("../IFAOGrecBold.ttf");
 
+/// Document format generated into an exported sequence zip
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportFormat {
+    #[default]
+    Latex,
+    Fodt,
+    Typst,
+}
+
+impl ExportFormat {
+    /// Parse "latex", "fodt" or "typst" (case-insensitive)
+    pub fn from_name(name: &str) -> Option<ExportFormat> {
+        match name.to_ascii_lowercase().as_str() {
+            "latex" | "tex" => Some(ExportFormat::Latex),
+            "fodt" => Some(ExportFormat::Fodt),
+            "typst" | "typ" => Some(ExportFormat::Typst),
+            _ => None,
+        }
+    }
+
+    /// File name of the generated document inside the zip
+    pub fn doc_name(&self) -> &'static str {
+        match self {
+            ExportFormat::Latex => "doc.tex",
+            ExportFormat::Fodt => "doc.fodt",
+            ExportFormat::Typst => "doc.typ",
+        }
+    }
+}
+
 pub fn create_sequence_zip(seq: &Sequence, seq_file: &str) -> Option<Vec<u8>> {
+    create_sequence_zip_with_format(seq, seq_file, ExportFormat::Latex)
+}
+
+/// Zip of the sequence xml, gloss xmls, text xmls, the document in the given format, and its fonts
+pub fn create_sequence_zip_with_format(
+    seq: &Sequence,
+    seq_file: &str,
+    format: ExportFormat,
+) -> Option<Vec<u8>> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default();
 
@@ -1593,19 +1632,22 @@ pub fn create_sequence_zip(seq: &Sequence, seq_file: &str) -> Option<Vec<u8>> {
         }
     }
 
-    // LaTeX
-    let gloss_occurrances = seq.process().unwrap();
+    // Document
+    let gloss_occurrances = seq.process().ok()?;
     let doc_options = GlossPageOptions {
         filter_unique: true,
         filter_invisible: true,
         sort_key: true,
     };
-    let doc = seq.make_document(&gloss_occurrances, &ExportLatex {}, &doc_options);
-    let name = "doc.tex";
-    let _ = zip.start_file(name, options);
+    let doc = match format {
+        ExportFormat::Latex => seq.make_document(&gloss_occurrances, &ExportLatex {}, &doc_options),
+        ExportFormat::Fodt => seq.make_document(&gloss_occurrances, &ExportFodt {}, &doc_options),
+        ExportFormat::Typst => seq.make_document(&gloss_occurrances, &ExportTypst {}, &doc_options),
+    };
+    let _ = zip.start_file(format.doc_name(), options);
     let _ = zip.write_all(doc.as_bytes());
 
-    // Fonts for doc.tex
+    // Fonts used by the document
     for (name, bytes) in [
         ("IFAOGrec.ttf", IFAOGREC_TTF),
         ("IFAOGrecBold.ttf", IFAOGREC_BOLD_TTF),
@@ -3167,6 +3209,22 @@ mod tests {
         archive.by_name("doc.tex").unwrap().read_to_string(&mut tex).unwrap();
         assert!(tex.contains("BoldFont={IFAOGrecBold.ttf}"));
         assert!(tex.contains("{IFAOGrec.ttf}"));
+
+        // the other formats include their document, the xml files and the fonts
+        for format in [ExportFormat::Fodt, ExportFormat::Typst] {
+            let data = create_sequence_zip_with_format(&sequence, zip_filename, format).unwrap();
+            let mut archive = ZipArchive::new(Cursor::new(data.clone())).unwrap();
+            for name in [format.doc_name(), "IFAOGrec.ttf", "IFAOGrecBold.ttf", zip_filename] {
+                assert!(archive.by_name(name).is_ok(), "{} missing for {:?}", name, format);
+            }
+            assert!(archive.by_name("doc.tex").is_err());
+            let restored = from_sequence_zip(data, zip_filename).unwrap();
+            assert_eq!(restored.texts.len(), sequence.texts.len());
+        }
+        assert_eq!(ExportFormat::from_name("Typst"), Some(ExportFormat::Typst));
+        assert_eq!(ExportFormat::from_name("FODT"), Some(ExportFormat::Fodt));
+        assert_eq!(ExportFormat::from_name("latex"), Some(ExportFormat::Latex));
+        assert_eq!(ExportFormat::from_name("pdf"), None);
 
         let restored_sequence =
             from_sequence_zip(zip_data, zip_filename).expect("Failed to read zip");

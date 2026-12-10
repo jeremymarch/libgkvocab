@@ -11,10 +11,12 @@ use crate::texts::space_before;
 //https://stackoverflow.com/questions/79173197/how-to-escape-string-for-typst
 fn escape_typst(s: &str) -> String {
     //most words need no escaping: skip the chain of replace() allocations below
-    if !s.contains(['"', '$', '#', '[', ']', '<', '>', '=']) {
+    if !s.contains(['"', '$', '#', '[', ']', '<', '>', '=', '*', '_', '`', '@', '~', '\\']) {
         return s.to_string();
     }
-    s.replace("\"", "\\\"")
+    //backslash first, since the replacements below add backslashes
+    s.replace("\\", "\\u{005C}")
+        .replace("\"", "\\\"")
         .replace("$", "\\$")
         .replace("#", "\\#")
         .replace("]", "\\u{005D}")
@@ -27,6 +29,12 @@ fn escape_typst(s: &str) -> String {
         .replace("</sup>", "]")
         .replace(">", "\\>")
         .replace("<", "\\<")
+        //markup characters (e.g. * for a hypothetical form would start bold text)
+        .replace("*", "\\u{002A}")
+        .replace("_", "\\u{005F}")
+        .replace("`", "\\u{0060}")
+        .replace("@", "\\u{0040}")
+        .replace("~", "\\u{007E}")
         .replace("=", "\\u{003D}") //required when = starts a paragraph, else warning: block may not occur inside of a paragraph and was ignored
 }
 
