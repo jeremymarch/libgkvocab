@@ -1626,6 +1626,31 @@ pub fn create_sequence_zip_with_format(
     seq_file: &str,
     format: ExportFormat,
 ) -> Option<Vec<u8>> {
+    let doc = make_export_document(seq, format)?;
+    write_sequence_zip(seq, seq_file, &[(format.doc_name(), doc.as_bytes())])
+}
+
+/// Zip of the sequence xml, gloss xmls, text xmls, the Typst document, the pdf compiled from it, and the fonts
+#[cfg(feature = "pdf")]
+pub fn create_sequence_pdf_zip(seq: &Sequence, seq_file: &str) -> Result<Vec<u8>, String> {
+    let format = ExportFormat::Typst;
+    let doc = make_export_document(seq, format)
+        .ok_or_else(|| String::from("Error processing sequence"))?;
+    let pdf = typstpdf::typst_to_pdf(&doc)?;
+    write_sequence_zip(
+        seq,
+        seq_file,
+        &[(format.doc_name(), doc.as_bytes()), ("doc.pdf", &pdf)],
+    )
+    .ok_or_else(|| String::from("Error writing zip"))
+}
+
+/// Zip of the sequence's xml files, the given documents (name, contents), and the fonts
+fn write_sequence_zip(
+    seq: &Sequence,
+    seq_file: &str,
+    documents: &[(&str, &[u8])],
+) -> Option<Vec<u8>> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default();
 
@@ -1657,10 +1682,11 @@ pub fn create_sequence_zip_with_format(
         }
     }
 
-    // Document
-    let doc = make_export_document(seq, format)?;
-    let _ = zip.start_file(format.doc_name(), options);
-    let _ = zip.write_all(doc.as_bytes());
+    // Documents
+    for (name, bytes) in documents {
+        let _ = zip.start_file(*name, options);
+        let _ = zip.write_all(bytes);
+    }
 
     // Fonts used by the document
     for (name, bytes) in [
@@ -3173,6 +3199,54 @@ mod tests {
         assert!(pdf.windows(4).any(|w| w == b"IFAO"));
 
         // errors report the line
+        // the pdf zip has the Typst document, the pdf, the fonts and the xml files
+        let gloss_uuid = Uuid::new_v4();
+        let seq = Sequence {
+            sequence_description: SequenceDescription {
+                name: String::from("Test Sequence"),
+                start_page: 1,
+                no_blank_pages: false,
+                gloss_names: vec![String::from("gloss1.xml")],
+                texts: vec![TextDescription {
+                    display: true,
+                    text: String::from("text1.xml"),
+                    words_per_page: String::from("10"),
+                    start: None,
+                    end: None,
+                }],
+                arrowed_words: vec![],
+            },
+            glosses: vec![Glosses {
+                gloss_name: String::from("Gloss 1"),
+                gloss: vec![Gloss {
+                    uuid: gloss_uuid,
+                    lemma: String::from("*λόγος"),
+                    def: String::from("word"),
+                    ..Default::default()
+                }],
+            }],
+            texts: vec![Text {
+                text_name: String::from("Text 1"),
+                words: vec![Word {
+                    uuid: Uuid::new_v4(),
+                    word: String::from("λόγος"),
+                    word_type: WordType::Word,
+                    ..Default::default()
+                }],
+                appcrits: None,
+                dialect_note: None,
+                footnotes: vec![],
+            }],
+        };
+        let data = create_sequence_pdf_zip(&seq, "testsequence.xml").unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(data)).unwrap();
+        for name in ["doc.typ", "doc.pdf", "IFAOGrec.ttf", "IFAOGrecBold.ttf", "testsequence.xml"] {
+            assert!(archive.by_name(name).is_ok(), "{} missing", name);
+        }
+        let mut pdf = Vec::new();
+        archive.by_name("doc.pdf").unwrap().read_to_end(&mut pdf).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+
         let err = typstpdf::typst_to_pdf("ok\n#strong[unclosed").unwrap_err();
         assert!(err.starts_with("line 2:"), "{}", err);
         let err = typstpdf::typst_to_pdf("#import \"@preview/notthere:1.0.0\": x").unwrap_err();
